@@ -9,7 +9,8 @@
   var state = {
     yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0, explodeTarget: 0,
     glaze: 0, auto: true, dragging: false, lastX: 0, lastY: 0, moved: 0,
-    selected: null, t: 0, labels: []
+    selected: null, t: 0, labels: [],
+    stillFrames: 0, lastViewKey: "", hotspotFade: 1
   };
   var tracker = G.createPointerTracker();
 
@@ -213,11 +214,25 @@
     // hotspots: same bob as the drawn parts; overlapping dots are
     // decluttered apart with leader lines back to their true anchors.
     var rawPts = G.HOTSPOTS.map(function (h) { return G.hotspotScreen(h, v, state.explode, bob); });
+    // Count frames with an unchanged view (bob excluded) so geometry
+    // can restore a stranded hotspot layout after ~100 still frames.
+    var viewKey = [state.yaw, state.pitch, state.zoom, state.explode].join(",");
+    state.stillFrames = viewKey === state.lastViewKey ? state.stillFrames + 1 : 0;
+    state.lastViewKey = viewKey;
     state.hotspotPts = G.declutterHotspots(rawPts, r.width, r.height, 30, {
       meta: G.hotspotMeta(state.yaw, state.explode),
-      prev: state.prevHotspotPts || null
+      prev: state.prevHotspotPts || null,
+      stillFrames: state.stillFrames
     });
     state.prevHotspotPts = state.hotspotPts;
+    // A static-fallback snap restarts the dots transparent and fades
+    // them back in at the correct positions over ~15 frames.
+    if (state.hotspotPts.some(function (p) { return p.snapped; })) {
+      state.hotspotFade = 0;
+    }
+    state.hotspotFade = Math.min(1, state.hotspotFade + 1 / 15);
+    ctx.save();
+    ctx.globalAlpha = state.hotspotFade;
     state.hotspotPts.forEach(function (p) {
       if (Math.hypot(p.x - p.ox, p.y - p.oy) > 2) {
         ctx.beginPath(); ctx.moveTo(p.ox, p.oy); ctx.lineTo(p.x, p.y);
@@ -234,6 +249,7 @@
       ctx.fillStyle = "#f0d48a"; ctx.fill();
       ctx.strokeStyle = "#6e5620"; ctx.lineWidth = 1; ctx.stroke();
     });
+    ctx.restore();
     drawLabels(r.width, r.height);
   }
 

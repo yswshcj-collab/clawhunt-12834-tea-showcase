@@ -716,5 +716,52 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
     "px (was handle ~96px off anchor after 240 frames)");
 }
 
+// 30. Regression round 7 (Astra recheck of 93a4b7b): neighbouring
+// parameters still equilibrated 51-65px from the target layout after
+// 600 static frames. Static fallback: after ~100 still frames the
+// layout snaps back to the no-prev target (renderer fades dots in).
+// Check the three scenes at 120/300/600 frames after release.
+{
+  const simStatic = (w, h, pitch, e, zoom, px, dragFrames) => {
+    let yaw = 0.6, prev = null, minPair = Infinity;
+    const checks = {};
+    for (let f = 0; f < dragFrames + 600; f++) {
+      if (f < dragFrames) yaw += px * 0.01;
+      const bob = Math.sin((f / 60) * 1.4) * G.BOB_AMP;
+      const v = G.fitView(w, h, { yaw, pitch, explode: e, zoom });
+      const raw = G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, bob));
+      const disp = G.declutterHotspots(raw, w, h, 30, {
+        meta: G.hotspotMeta(yaw, e), prev,
+        stillFrames: f < dragFrames ? 0 : f - dragFrames
+      });
+      for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) {
+        minPair = Math.min(minPair, Math.hypot(disp[i].x - disp[j].x, disp[i].y - disp[j].y));
+      }
+      if ([120, 300, 600].includes(f - dragFrames + 1)) {
+        const target = G.declutterHotspots(raw, w, h, 30,
+          { meta: G.hotspotMeta(yaw, e) });
+        checks[f - dragFrames + 1] = Math.max(...disp.map((p, i) =>
+          Math.hypot(p.x - target[i].x, p.y - target[i].y)));
+      }
+      prev = disp;
+    }
+    return { minPair, checks };
+  };
+  const scenes = [
+    [800, 560, -0.49, 0.75, 1.9, 6, 17, "51.61px"],
+    [800, 560, -0.488, 0.75, 1.9, 6, 18, "57.87px"],
+    [448, 340, 0.11, 0.25, 0.6, 10, 19, "65.46px"]
+  ];
+  scenes.forEach(([w, h, pitch, e, zoom, px, drag, was], idx) => {
+    const r = simStatic(w, h, pitch, e, zoom, px, drag);
+    check("static fallback reconverges scene " + (idx + 1) +
+          " (" + w + "x" + h + " pitch" + pitch + " zoom" + zoom + ")",
+      r.checks[120] <= 2 && r.checks[300] <= 2 && r.checks[600] <= 2 &&
+      r.minPair >= 28,
+      "maxTd@120/300/600=" + [120, 300, 600].map(k => r.checks[k].toFixed(2)).join("/") +
+      "px minPair=" + r.minPair.toFixed(2) + "px (was " + was + " at 300f)");
+  });
+}
+
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);

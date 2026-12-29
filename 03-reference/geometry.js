@@ -281,6 +281,9 @@
   // current anchor direction by at most 0.1 rad per call, so display
   // points move gradually through anchor crossings at every pitch
   // instead of jumping in one frame.
+  // opts.stillFrames: frames the view (yaw/pitch/zoom/explode) has
+  // been unchanged; at >= 100 a stranded layout snaps back to the
+  // no-prev target (see static fallback below).
   function declutterHotspots(points, width, height, minDist, opts) {
     var meta = (opts && opts.meta) || null;
     var prev = (opts && opts.prev) || null;
@@ -436,7 +439,20 @@
             Math.hypot(p.ox - q.ox, p.oy - q.oy));
         }
       });
-      if (maxAnchorMove < 2.5) {
+      // Stillness: opts.stillFrames (app counts frames with unchanged
+      // yaw/pitch/zoom/explode) or, for direct callers, a chained
+      // counter on the returned points while anchors barely move.
+      var stillFrames;
+      if (opts && typeof opts.stillFrames === "number") {
+        stillFrames = opts.stillFrames;
+      } else if (prev[0] && typeof prev[0].stillFrames === "number" &&
+                 maxAnchorMove < 0.5) {
+        stillFrames = prev[0].stillFrames + 1;
+      } else {
+        stillFrames = 0;
+      }
+      pts.forEach(function (p) { p.stillFrames = stillFrames; });
+      if (maxAnchorMove < 2.5 || stillFrames >= 100) {
         var target = declutterHotspots(points, width, height, minDist,
           { meta: meta, prev: null });
         var glided = false;
@@ -453,6 +469,25 @@
         });
         if (glided) applyFloor();
         pts.forEach(function (p) { delete p.gliding; });
+        // Static fallback: glide + floor can still equilibrate far
+        // from the target at neighbouring parameters (51-65px off
+        // after 600 static frames). Once the view has been still
+        // for ~100 frames, drop the direction memory and restore
+        // the target layout outright; p.snapped lets the renderer
+        // fade the dots back in instead of showing a raw jump.
+        if (stillFrames >= 100) {
+          var maxTd = 0;
+          pts.forEach(function (p, i) {
+            maxTd = Math.max(maxTd,
+              Math.hypot(p.x - target[i].x, p.y - target[i].y));
+          });
+          if (maxTd > 2) {
+            pts.forEach(function (p, i) {
+              p.x = target[i].x; p.y = target[i].y;
+              p.snapped = true;
+            });
+          }
+        }
       }
     }
     return pts;
