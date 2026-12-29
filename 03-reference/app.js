@@ -23,8 +23,11 @@
 
   function view() {
     var r = canvas.getBoundingClientRect();
-    return { yaw: state.yaw, pitch: state.pitch, zoom: state.zoom,
-      scale: Math.min(r.width, r.height) * 0.30, cx: r.width / 2, cy: r.height * 0.52 };
+    // fitView shrinks/shifts the scene as it explodes so the raised lid
+    // and every hotspot stay inside the canvas (desktop and 375px alike).
+    return G.fitView(r.width, r.height, {
+      yaw: state.yaw, pitch: state.pitch, zoom: state.zoom, explode: state.explode
+    });
   }
 
   function ellipse(x, y, rx, ry, fill, stroke) {
@@ -56,14 +59,43 @@
     // soft shadow on the ring plane
     ellipse(centre.x, v.cy + s * 0.98, s * 0.95, s * 0.2, "rgba(0,0,0,0.35)");
 
-    // handle (behind body when facing away: fade by cos yaw)
-    var handleA = 0.35 + 0.65 * Math.max(0, Math.cos(state.yaw));
-    var hp = G.project([-0.92, 0.42 + bob, 0], v);
-    ctx.globalAlpha = handleA;
-    ctx.beginPath();
-    ctx.ellipse(hp.x, hp.y, s * 0.34, s * 0.42, 0.25, Math.PI * 0.55, Math.PI * 1.75);
-    ctx.strokeStyle = glaze.dark; ctx.lineWidth = Math.max(4, s * 0.09); ctx.lineCap = "round"; ctx.stroke();
-    ctx.globalAlpha = 1;
+    // Handle and spout are drawn from projected world points (the same
+    // source as their hotspots), so at yaw=180deg both mirror to the
+    // opposite side together with their hotspot dots. Whichever points
+    // away from the viewer (depth < 0) is drawn behind the body.
+    var sideAlpha = 0.45 + 0.55 * Math.abs(Math.cos(state.yaw));
+    var hp = G.project(G.handleAnchor(bob), v);
+    var sp = G.spoutShape(bob);
+    var spoutPts = {
+      baseTop: G.project(sp.baseTop, v), ctrlTop: G.project(sp.ctrlTop, v),
+      tip: G.project(sp.tip, v), ctrlBottom: G.project(sp.ctrlBottom, v),
+      baseBottom: G.project(sp.baseBottom, v)
+    };
+    function drawHandle() {
+      var dir = hp.x >= centre.x ? 1 : -1;
+      ctx.globalAlpha = sideAlpha;
+      ctx.beginPath();
+      ctx.ellipse(hp.x, hp.y, s * 0.34, s * 0.42, -0.25 * dir,
+        dir > 0 ? Math.PI * 0.45 : Math.PI * 0.55,
+        dir > 0 ? Math.PI * 1.25 : Math.PI * 1.75, dir > 0);
+      ctx.strokeStyle = glaze.dark; ctx.lineWidth = Math.max(4, s * 0.09); ctx.lineCap = "round"; ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    function drawSpout() {
+      ctx.globalAlpha = sideAlpha;
+      ctx.beginPath();
+      ctx.moveTo(spoutPts.baseTop.x, spoutPts.baseTop.y);
+      ctx.quadraticCurveTo(spoutPts.ctrlTop.x, spoutPts.ctrlTop.y, spoutPts.tip.x, spoutPts.tip.y);
+      ctx.quadraticCurveTo(spoutPts.ctrlBottom.x, spoutPts.ctrlBottom.y, spoutPts.baseBottom.x, spoutPts.baseBottom.y);
+      ctx.closePath(); ctx.fillStyle = G.shade(glaze.body, 0.80); ctx.fill();
+      ctx.strokeStyle = glaze.dark; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    if (hp.depth < 0) drawHandle();
+    // The spout is always drawn over the body silhouette (as in the
+    // original design) so it stays readable at three-quarter angles;
+    // its outline still comes from projected world points, so it mirrors
+    // with its hotspot at 180deg and foreshortens near 90/270deg.
 
     // body: lathe-like bezier silhouette with yaw-shifting gradient
     var grad = ctx.createLinearGradient(centre.x - s, centre.y, centre.x + s, centre.y);
@@ -83,15 +115,8 @@
     ellipse(centre.x, centre.y + s * 0.62, s * 0.82, s * 0.17, null, glaze.accent);
     ellipse(centre.x, centre.y + s * 0.86, s * 0.5, s * 0.11, glaze.dark);
 
-    // spout
-    var spoutA = 0.35 + 0.65 * Math.max(0, Math.cos(state.yaw));
-    ctx.globalAlpha = spoutA;
-    ctx.beginPath();
-    ctx.moveTo(centre.x + s * 0.72, centre.y - s * 0.05);
-    ctx.quadraticCurveTo(centre.x + s * 1.25, centre.y - s * 0.42, centre.x + s * 1.32, centre.y - s * 0.62);
-    ctx.quadraticCurveTo(centre.x + s * 1.05, centre.y - s * 0.28, centre.x + s * 0.86, centre.y + s * 0.28);
-    ctx.closePath(); ctx.fillStyle = G.shade(glaze.body, 0.92); ctx.fill();
-    ctx.globalAlpha = 1;
+    if (hp.depth >= 0) drawHandle();
+    drawSpout();
 
     // filter layer (visible as it separates)
     if (e > 0.02) {

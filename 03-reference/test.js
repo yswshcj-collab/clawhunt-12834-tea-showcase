@@ -73,5 +73,51 @@ const front = G.project([0, 0, 1.4], { ...view, yaw: 0 });
 const back = G.project([0, 0, -1.4], { ...view, yaw: 0 });
 check("depth ordering front > back", front.depth > back.depth);
 
+// 9. Regression: drawn spout/handle and their hotspots stay on the same
+// side of the body centre at every quarter turn (180deg used to mirror
+// the hotspot but not the drawn spout).
+const spoutHot = G.HOTSPOTS.find(h => h.id === "spout");
+const handleHot = G.HOTSPOTS.find(h => h.id === "handle");
+function sameSide(a, b, cx) {
+  const da = a - cx, db = b - cx;
+  return Math.abs(da) < 2 || Math.abs(db) < 2 || Math.sign(da) === Math.sign(db);
+}
+for (const deg of [0, 90, 180, 270, 360]) {
+  const v = G.fitView(800, 560, { yaw: deg * Math.PI / 180, pitch: 0.28, zoom: 1, explode: 0 });
+  const tip = G.project(G.spoutShape(0).tip, v);
+  const hs = G.hotspotScreen(spoutHot, v, 0);
+  const anchor = G.project(G.handleAnchor(0), v);
+  const hh = G.hotspotScreen(handleHot, v, 0);
+  check("spout+handle follow hotspot at " + deg + "deg",
+    sameSide(tip.x, hs.x, v.cx) && sameSide(anchor.x, hh.x, v.cx) &&
+    Math.hypot(tip.x - hs.x, tip.y - hs.y) < v.scale * 0.45,
+    "tip.x=" + tip.x.toFixed(1) + " hotspot.x=" + hs.x.toFixed(1) + " cx=" + v.cx);
+}
+
+// 10. Regression: fully exploded, every layer centre and hotspot stays
+// inside the canvas, layers still clearly separated. Checked on the
+// 800x560 desktop canvas and the 375px phone layout (canvas ~351x347
+// after page padding at 375x667, plus a direct 375x560 canvas).
+for (const [w, h] of [[800, 560], [351, 347], [375, 560]]) {
+  const v = G.fitView(w, h, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 1 });
+  const pts = G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, 1));
+  const lid = G.project([0, 0.92 + G.layerOffset("lid", 1), 0], v);
+  const filter = G.project([0, 0.62 + G.layerOffset("filter", 1), 0], v);
+  const body = G.project([0, 0, 0], v);
+  const inCanvas = p => p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h;
+  check("exploded scene in canvas " + w + "x" + h,
+    pts.every(inCanvas) && inCanvas(lid) && inCanvas(filter) && inCanvas(body) &&
+    v.cx - 1.62 * v.scale >= 0 && v.cx + 1.62 * v.scale <= w,
+    "lid.y=" + lid.y.toFixed(1) + " knob.y=" + pts[0].y.toFixed(1) +
+    " fit=" + v.fit.toFixed(3));
+  check("exploded layers distinguishable " + w + "x" + h,
+    filter.y - lid.y > 30 && body.y - filter.y > 30,
+    "lid-filter=" + (filter.y - lid.y).toFixed(1) + "px filter-body=" +
+    (body.y - filter.y).toFixed(1) + "px");
+}
+// Unexploded desktop view is unshrunk (fit only engages when needed).
+const v0 = G.fitView(800, 560, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0 });
+check("unexploded desktop fit=1", v0.fit === 1, "fit=" + v0.fit.toFixed(3));
+
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);

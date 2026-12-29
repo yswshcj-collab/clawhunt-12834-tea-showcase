@@ -10,10 +10,12 @@
   ];
 
   // Three structural layers, bottom to top. explodeDir is in world units.
+  // Offsets are sized so a fully exploded stack plus fitView() below keeps
+  // every layer and hotspot inside the canvas (see regression tests).
   var LAYERS = [
     { id: "body", name: "壶身", explodeDir: 0, baseY: 0 },
-    { id: "filter", name: "滤网层", explodeDir: 0.85, baseY: 0.62 },
-    { id: "lid", name: "壶盖", explodeDir: 1.7, baseY: 0.92 }
+    { id: "filter", name: "滤网层", explodeDir: 0.65, baseY: 0.62 },
+    { id: "lid", name: "壶盖", explodeDir: 1.25, baseY: 0.92 }
   ];
 
   var HOTSPOTS = [
@@ -78,6 +80,63 @@
     return project(hotspotWorld(h, explode), view);
   }
 
+  // Spout outline in world coordinates (same source the renderer draws and
+  // the tests check). Projecting these points makes the drawn spout follow
+  // yaw exactly like the spout hotspot at [1.05, 0.42, 0]: at yaw=180deg
+  // both land on the left of the body centre.
+  function spoutShape(bob) {
+    var b = bob || 0;
+    return {
+      baseTop: [0.78, 0.12 + b, 0],
+      ctrlTop: [1.18, 0.38 + b, 0],
+      tip: [1.30, 0.58 + b, 0],
+      ctrlBottom: [1.02, 0.16 + b, 0],
+      baseBottom: [0.88, -0.14 + b, 0]
+    };
+  }
+
+  // Handle anchor in world coordinates, beside the handle hotspot.
+  function handleAnchor(bob) {
+    return [-0.92, 0.42 + (bob || 0), 0];
+  }
+
+  // View that keeps the whole scene inside a width x height canvas at
+  // zoom <= 1: as explode grows, the scene scales down just enough and
+  // shifts down so the raised lid, its hotspot, the ring and the cups all
+  // stay in frame. Zooming past 1 is a deliberate user action and may
+  // overflow, so the fit guarantee is computed at min(zoom, 1).
+  function fitView(width, height, opts) {
+    var pitch = opts.pitch, explode = clampExplode(opts.explode || 0);
+    var fitZoom = Math.min(opts.zoom || 1, 1);
+    var baseScale = Math.min(width, height) * 0.30;
+    var margin = 16;
+    // Highest scene point: lid-knob hotspot + bob + hotspot pulse radius.
+    var yTop = 1.28 + layerOffset("lid", explode) + 0.26;
+    // Lowest scene point: star ring / shadow plane.
+    var yBottom = -1.30;
+    function dyFromCentre(worldY) {
+      var y2 = worldY * Math.cos(pitch);
+      var z2 = worldY * Math.sin(pitch);
+      return y2 * baseScale * fitZoom * (1 + z2 * 0.08);
+    }
+    var dyTop = dyFromCentre(yTop);
+    var dyBottom = -dyFromCentre(yBottom);
+    // Widest scene extent: star ring radius 1.62 / cups at 1.55 + cup body.
+    var dxExtent = 1.78 * baseScale * fitZoom * 1.05;
+    var fit = Math.min(
+      1,
+      (height - margin * 2) / (dyTop + dyBottom),
+      (width - margin * 2) / (dxExtent * 2)
+    );
+    var cyLo = margin + fit * dyTop;
+    var cyHi = height - margin - fit * dyBottom;
+    var cy = clamp(height * 0.52, cyLo, Math.max(cyLo, cyHi));
+    return {
+      yaw: opts.yaw, pitch: pitch, zoom: opts.zoom || 1,
+      scale: baseScale * fit, cx: width / 2, cy: cy, fit: fit
+    };
+  }
+
   // Nearest hotspot within radius px, or null. Front-most wins ties.
   function pickHotspot(screenPoints, mx, my, radius) {
     var best = null;
@@ -109,6 +168,7 @@
     clamp: clamp, clampPitch: clampPitch, clampZoom: clampZoom, clampExplode: clampExplode,
     project: project, layerOffset: layerOffset, layerGap: layerGap,
     hotspotWorld: hotspotWorld, hotspotScreen: hotspotScreen,
+    spoutShape: spoutShape, handleAnchor: handleAnchor, fitView: fitView,
     pickHotspot: pickHotspot, lightFactor: lightFactor, shade: shade
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
