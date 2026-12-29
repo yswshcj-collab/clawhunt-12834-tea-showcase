@@ -21,11 +21,15 @@
 
 - [ ] 投影 360° 回位误差 < 2px。（是/否；test.js「360deg projection error < 2px」）
 - [ ] 分解进度 0 / 0.5 / 1 三档，滤网-壶身与壶盖-滤网层间距均单调递增。（是/否；test.js 两项「gap monotonic」）
-- [ ] 非轴线热点随 yaw 变化位移 > 1px、轴线上的壶盖钮随 yaw 保持稳定且随 pitch 移动，坐标均有限；分解到 1 时壶盖热点上移 > 50px。（是/否；test.js 热点系列）
+- [ ] 非轴线热点随 yaw 变化位移 > 1px、轴线上的壶盖钮随 yaw 保持稳定且随 pitch 移动，坐标均有限；分解到 1 时壶盖热点上移：固定测试视图（scale=150、无 fit）> 50px（实测 195.4px），且实际适配视图 800×560 > 25px（实测 32.2px）、351×347 > 18px（实测 23.7px），两口径不得混用。（是/否；test.js「lid hotspot rises (fixed view)」「lid rise fitted view」）
 - [ ] 热点拾取：点击最近热点 26px 内命中该热点，远处点击不误触发。（是/否；test.js「pick nearest/misses」）
 - [ ] `node test.js` 全部通过并打印 `ALL TESTS PASSED`，退出码 0。（是/否）
-- [ ] 旋转 0/90/180/270/360° 时绘制的壶嘴、壶把与各自热点始终位于壶身中心同侧（180° 时同在左侧）。（是/否；test.js「spout+handle follow hotspot」五项）
+- [ ] 旋转 0/90/180/270/360° 时绘制的壶嘴、壶把与各自热点始终位于壶身中心同侧（180° 时壶嘴与其热点在左侧、壶把与其热点在右侧）。（是/否；test.js「spout+handle follow hotspot」五项）
 - [ ] 完全分解时壶盖、滤网层、壶身与五个热点完整落在画布内（800×560 与 375px 手机布局均验），且相邻层屏幕间距 > 30px 可辨识。（是/否；test.js「exploded scene in canvas / layers distinguishable」）
+- [ ] 完全分解且 zoom≤1 时，星环椭圆、茶杯（最坏 yaw）、层标注与热点脉冲在 pitch 极值（-0.55 / 0.75）与多尺寸下均完整入画；滚轮缩小画面 visibly 变小（有效比例随 zoom 等比变化）。（是/否；test.js「exploded bounds in canvas」「ring+cup bottoms」「zoom-out shrinks」）
+- [ ] 五个热点始终贴在所属部件上（距部件中心 < 0.25×scale，点击滤网中心命中滤网热点）；热点重叠时错位显示且最小间距 ≥ 28px。（是/否；test.js「hotspots bound to part centres」「clicking filter centre」「hotspot declutter」）
+- [ ] 壶嘴/壶把接近正侧面平滑淡出、背向时不透壶身；壶把过 90° 连续收缩无翻转跳变（0.05° 步进跳变 < 1px）。（是/否；test.js「side alpha」「spout depth order」「handle continuous」）
+- [ ] 三层标注不被茶杯遮挡、不出画布；双指触控第二指不能劫持旋转，pointercancel 后不触发点击。（是/否；test.js「label clamp」「pointer tracker」+ 页面实测）
 
 ## 来源、授权与不重复
 
