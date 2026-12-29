@@ -24,6 +24,8 @@
 - [ ] 非轴线热点随 yaw 变化位移 > 1px、轴线上的壶盖钮随 yaw 保持稳定且随 pitch 移动，坐标均有限；分解到 1 时壶盖热点上移 > 50px。（是/否；test.js 热点系列）
 - [ ] 热点拾取：点击最近热点 26px 内命中该热点，远处点击不误触发。（是/否；test.js「pick nearest/misses」）
 - [ ] `node test.js` 全部通过并打印 `ALL TESTS PASSED`，退出码 0。（是/否）
+- [ ] 旋转 0/90/180/270/360° 时绘制的壶嘴、壶把与各自热点始终位于壶身中心同侧（180° 时同在左侧）。（是/否；test.js「spout+handle follow hotspot」五项）
+- [ ] 完全分解时壶盖、滤网层、壶身与五个热点完整落在画布内（800×560 与 375px 手机布局均验），且相邻层屏幕间距 > 30px 可辨识。（是/否；test.js「exploded scene in canvas / layers distinguishable」）
 
 ## 来源、授权与不重复
 
