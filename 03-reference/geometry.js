@@ -27,10 +27,11 @@
   var HOTSPOTS = [
     { id: "lid-knob", layer: "lid", label: "壶盖钮", point: [0, 1.28, 0],
       text: "壶盖钮：手工捏塑的星点钮，隔热且便于单手提起，盖沿与壶口研磨贴合。" },
-    // On the filter ellipse plane (centre y=0.62, rx=0.50) and near its
-    // centre, so the dot sits on the drawn filter and clicking the filter
-    // centre hits it at every yaw/pitch.
-    { id: "filter", layer: "filter", label: "茶滤网", point: [0.15, 0.62, 0.05],
+    // On the filter ellipse plane (centre y=0.62, rx=0.50), within
+    // ~0.026 world units of its centre, so the anchor's screen offset
+    // from the ellipse centre stays under 10px even at zoom 1.9 and
+    // clicking the filter centre hits it at every yaw/pitch/explode.
+    { id: "filter", layer: "filter", label: "茶滤网", point: [0.025, 0.62, 0.006],
       text: "茶滤网：316 不锈钢细密滤网，可整层取出清洗，茶汤流速均匀不堵叶。" },
     // Inside the drawn spout outline (upper edge at x=1.08 is y~0.33,
     // lower edge y~0.23), so the dot sits on the spout, not above it.
@@ -258,9 +259,8 @@
   // Per-hotspot display/pick metadata at a given yaw/explode.
   // weight: declutter stiffness (higher moves less). The exploded filter
   // hotspot is pinned inside the filter ellipse; spout/handle hotspots
-  // whose part has faded out at the side profile (alpha < 0.35) yield:
-  // they move aside in declutter and never steal a pick from a visible
-  // part (they stay pickable when no visible hotspot is in radius).
+  // whose part has faded out at the side profile (alpha < 0.35) yield
+  // in declutter (they move aside), but picking stays nearest-first.
   function hotspotMeta(yaw, explode) {
     var alpha = sideAlpha(yaw), e = clampExplode(explode);
     return HOTSPOTS.map(function (h) {
@@ -276,10 +276,11 @@
   // lines are drawn from the true anchor ox/oy to the display point),
   // clamped inside the canvas. Deterministic relaxation.
   // opts.meta: hotspotMeta() array (stiffness + faded flags).
-  // opts.prev: previous frame's display points. When two anchors cross
-  // (near-coincident, separation direction about to flip), the previous
-  // separation direction is kept, so display points swap gradually
-  // through the crossing instead of jumping ~minDist in one frame.
+  // opts.prev: previous frame's display points. The separation
+  // direction turns from the previous frame's direction toward the
+  // current anchor direction by at most 0.1 rad per call, so display
+  // points move gradually through anchor crossings at every pitch
+  // instead of jumping in one frame.
   function declutterHotspots(points, width, height, minDist, opts) {
     var meta = (opts && opts.meta) || null;
     var prev = (opts && opts.prev) || null;
@@ -308,9 +309,31 @@
             var pvx = prev && prev[j] && prev[i] ? prev[j].x - prev[i].x : 0;
             var pvy = prev && prev[j] && prev[i] ? prev[j].y - prev[i].y : 0;
             var pd = Math.hypot(pvx, pvy);
-            if (pd > minDist * 0.8 && (d < 0.001 || (dx * pvx + dy * pvy) < 0)) {
-              // Anchors crossing: keep last frame's separation direction.
-              ux = pvx / pd; uy = pvy / pd;
+            if (pd > minDist * 0.8) {
+              // Rotate last frame's separation direction toward the
+              // current anchor direction by at most 0.1 rad per call.
+              // Near an anchor crossing the anchor direction itself
+              // swings ~180deg within a degree of yaw (at some pitches),
+              // so following it directly — or switching only when the
+              // dot product turns negative — snaps the display points
+              // by 12-42px in one 0.1deg step. Capping the turn keeps
+              // each step under ~2px while spacing stays at minDist;
+              // successive frames complete the turn.
+              var pu = pvx / pd, pv = pvy / pd;
+              if (d < 0.001) { ux = pu; uy = pv; }
+              else {
+                var du = dx / d, dv = dy / d;
+                var cross = pu * dv - pv * du;
+                var dot = clamp(pu * du + pv * dv, -1, 1);
+                var diff = Math.atan2(cross, dot);
+                var maxTurn = 0.1;
+                if (Math.abs(diff) <= maxTurn) { ux = du; uy = dv; }
+                else {
+                  var turn = diff > 0 ? maxTurn : -maxTurn;
+                  var ct = Math.cos(turn), st = Math.sin(turn);
+                  ux = pu * ct - pv * st; uy = pu * st + pv * ct;
+                }
+              }
             } else if (d < 0.001) { // coincident: separate along a fixed diagonal
               var ang = (i * 2.4 + j * 1.1);
               ux = Math.cos(ang); uy = Math.sin(ang);
@@ -326,6 +349,29 @@
         }
       }
       if (!moved) break;
+    }
+    // Temporal cap: with a previous frame, a display point may move at
+    // most its anchor's movement + 1.5px per call. Multi-pair
+    // equilibria can otherwise shift abruptly when a pair crosses the
+    // minDist threshold (observed 9-21px snaps at some pitch/explode
+    // combos even with the direction turn cap). The point glides to
+    // the relaxed target over the next frames instead; spacing may
+    // dip below minDist briefly during that glide.
+    if (prev) {
+      pts.forEach(function (p, i) {
+        var q = prev[i];
+        if (!q) return;
+        var anchorMove = (q.ox !== undefined && q.oy !== undefined)
+          ? Math.hypot(p.ox - q.ox, p.oy - q.oy) : 0;
+        var allowed = anchorMove + 1.5;
+        var mx = p.x - q.x, my = p.y - q.y;
+        var md = Math.hypot(mx, my);
+        if (md > allowed && md > 0) {
+          p.x = q.x + mx * allowed / md;
+          p.y = q.y + my * allowed / md;
+          clampPt(p);
+        }
+      });
     }
     return pts;
   }
@@ -427,22 +473,21 @@
     };
   }
 
-  // Nearest hotspot within radius px, or null. Front-most wins ties.
-  // A faded hotspot (part invisible at side profile) never steals the
-  // pick from a visible hotspot in radius; alone in radius it still picks.
+  // Nearest displayed hotspot within radius px, or null. Front-most
+  // wins ties. Faded hotspots (part invisible at side profile) are
+  // pushed aside by declutter, but if the user clicks right on their
+  // gold dot they are still the nearest and must win the pick.
   function pickHotspot(screenPoints, mx, my, radius) {
-    var best = null, bestVisible = null;
+    var best = null;
     for (var i = 0; i < screenPoints.length; i++) {
       var p = screenPoints[i];
       var d = Math.hypot(p.x - mx, p.y - my);
       if (d > radius) continue;
-      var cand = { index: i, d: d, p: p };
-      if (!best || d < best.d || (d === best.d && p.depth > best.p.depth)) best = cand;
-      if (!p.faded &&
-          (!bestVisible || d < bestVisible.d ||
-           (d === bestVisible.d && p.depth > bestVisible.p.depth))) bestVisible = cand;
+      if (!best || d < best.d || (d === best.d && p.depth > best.p.depth)) {
+        best = { index: i, d: d, p: p };
+      }
     }
-    return bestVisible || best;
+    return best;
   }
 
   // Simple lambert-ish light factor from yaw so shading moves with rotation.

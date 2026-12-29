@@ -312,7 +312,7 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
 // 21. Regression round 3 P1: exploded, pitch=0.75, clicking the filter
 // centre hits the filter hotspot at the side profiles too. Uses the
 // final decluttered display coordinates (what app.js picks from), with
-// hotspotMeta: filter pinned, faded spout/handle yield. Previously
+// hotspotMeta: filter pinned, faded spout/handle move aside. Previously
 // yaw 84-96deg picked spout and 263-276deg picked handle.
 {
   const D = Math.PI / 180;
@@ -544,6 +544,87 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
   check("actual pulse edge margin >= 8px (phone, exploded)", minMargin >= 8,
     "minMargin=" + minMargin.toFixed(2) + "px at " + worst +
     " (bounds estimate 10.0px incl. 12px pad)");
+}
+
+// 27. Regression round 4 (Astra recheck of af74f5d): P1 filter centre
+// click dead at partial explode / zoomed (anchor was >26px from the
+// ellipse centre), faded hotspot losing to a farther visible one;
+// P2 declutter jumps at pitch 0.11 / -0.05 / 0.69 (was 21.17 / 12.48 /
+// 42.14px per 0.1deg).
+{
+  const D = Math.PI / 180;
+  const dispAt = (w, h, yawDeg, pitch, e, zoom, prev) => {
+    const v = G.fitView(w, h, { yaw: yawDeg * D, pitch, explode: e, zoom });
+    return {
+      v,
+      disp: G.declutterHotspots(
+        G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, 0)), w, h, 30,
+        { meta: G.hotspotMeta(yawDeg * D, e), prev: prev || null })
+    };
+  };
+  // Exact failing scenes: 800x560 yaw18 explode25% pitch0.28/0.75 and
+  // initial yaw explode100% zoom1.36 — centre click must hit filter.
+  let badScenes = [];
+  for (const [yaw, pitch, e, zoom] of
+       [[18, 0.28, 0.25, 1], [18, 0.75, 0.25, 1], [34.38, 0.28, 1, 1.36]]) {
+    const { v, disp } = dispAt(800, 560, yaw, pitch, e, zoom);
+    const fc = G.project(G.partCentreWorld(G.HOTSPOTS[1], e, 0), v);
+    const hit = G.pickHotspot(disp, fc.x, fc.y, 26);
+    if (!hit || hit.index !== 1) badScenes.push(yaw + "/" + pitch + "/" + e + "/" + zoom);
+  }
+  check("filter centre pick at partial explode and zoom (Astra scenes)",
+    badScenes.length === 0, badScenes.length ? "bad=" + badScenes.join(",") : "3/3 filter");
+  // Sweep: anchor within 10px of ellipse centre, centre click hits
+  // filter, at partial/full explode and zoom up to 1.9.
+  let maxAnchorOff = 0, badSweep = 0;
+  for (let yaw = 0; yaw < 360; yaw += 10) {
+    for (const pitch of [0.28, 0.75]) {
+      for (const e of [0.25, 1]) {
+        for (const zoom of [1, 1.36, 1.9]) {
+          const { v, disp } = dispAt(800, 560, yaw, pitch, e, zoom);
+          const fc = G.project(G.partCentreWorld(G.HOTSPOTS[1], e, 0), v);
+          maxAnchorOff = Math.max(maxAnchorOff,
+            Math.hypot(disp[1].ox - fc.x, disp[1].oy - fc.y));
+          const hit = G.pickHotspot(disp, fc.x, fc.y, 26);
+          if (!hit || hit.index !== 1) badSweep++;
+        }
+      }
+    }
+  }
+  check("filter anchor within 10px of ellipse centre (sweep)",
+    maxAnchorOff <= 10, "maxOff=" + maxAnchorOff.toFixed(1) + "px");
+  check("filter centre pick sweep explode/zoom", badSweep === 0, "bad=" + badSweep);
+  // Nearest wins even when faded: phone exploded yaw90 pitch0.75,
+  // click (173,129) is 4.37px from the faded spout dot, 25.83px from
+  // the filter dot — must pick spout.
+  const { disp: sideDisp } = dispAt(351, 347, 90, 0.75, 1, 1);
+  const nearHit = G.pickHotspot(sideDisp, 173, 129, 26);
+  check("nearest hotspot wins even when faded",
+    nearHit && G.HOTSPOTS[nearHit.index].id === "spout",
+    "pick=" + (nearHit ? G.HOTSPOTS[nearHit.index].id : "null"));
+  // Continuity at the newly found pitches, both rotation directions.
+  let maxJump = 0, minPair = Infinity;
+  for (const [pitch, e, lo, hi] of
+       [[0.11, 1, 85, 95], [-0.05, 1, 265, 275], [0.69, 0.5, 82, 92]]) {
+    for (const [y0, y1] of [[lo, hi], [hi, lo]]) {
+      let prev = null;
+      const step = y1 > y0 ? 0.1 : -0.1;
+      for (let yaw = y0; step > 0 ? yaw <= y1 + 1e-9 : yaw >= y1 - 1e-9; yaw += step) {
+        const { disp } = dispAt(351, 347, yaw, pitch, e, 1, prev);
+        if (prev) disp.forEach((p, i) => {
+          maxJump = Math.max(maxJump, Math.hypot(p.x - prev[i].x, p.y - prev[i].y));
+        });
+        for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) {
+          minPair = Math.min(minPair, Math.hypot(disp[i].x - disp[j].x, disp[i].y - disp[j].y));
+        }
+        prev = disp;
+      }
+    }
+  }
+  check("declutter continuous at pitch 0.11/-0.05/0.69 both directions",
+    maxJump < 2 && minPair >= 28,
+    "maxJump=" + maxJump.toFixed(2) + "px/0.1deg minPair=" + minPair.toFixed(1) +
+    "px (was 21.17/12.48/42.14px)");
 }
 
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
