@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>悬浮茶具星环展台 · 产品展示</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="layout">
+  <section class="stage-wrap">
+    <header>
+      <p class="brand">星环窑 · STAR RING KILN（虚构品牌）</p>
+      <h1>悬浮茶具星环展台</h1>
+      <p class="sub">拖拽旋转 · 滚轮缩放 · 点击金色热点查看材质说明 · 当前釉色：<span id="glaze-name">青瓷釉</span></p>
+    </header>
+    <canvas id="stage" aria-label="3D 茶具产品展示画布，可拖拽旋转"></canvas>
+    <div class="controls">
+      <div class="group" role="group" aria-label="釉色切换">
+        <button data-glaze="0" class="active">青瓷釉</button>
+        <button data-glaze="1">星夜釉</button>
+        <button data-glaze="2">窑变红釉</button>
+      </div>
+      <div class="group">
+        <label for="explode">爆炸分解</label>
+        <input id="explode" type="range" min="0" max="100" value="0">
+        <button id="explode-btn">分解 / 复原</button>
+      </div>
+      <div class="group">
+        <button id="auto-btn" class="active">暂停旋转</button>
+        <button id="reset-btn">重置视角</button>
+      </div>
+    </div>
+  </section>
+  <aside class="panel">
+    <h2>结构热点</h2>
+    <div class="hotspots">
+      <button data-hotspot="0">壶盖钮</button>
+      <button data-hotspot="1">茶滤网</button>
+      <button data-hotspot="2">壶嘴</button>
+      <button data-hotspot="3">壶把</button>
+      <button data-hotspot="4">釉面</button>
+    </div>
+    <div id="info" class="info" aria-live="polite"></div>
+    <h2>产品参数（虚构）</h2>
+    <ul class="specs">
+      <li>容量：480 ml（一壶三杯）</li>
+      <li>结构：壶盖 / 滤网层 / 壶身三层可分离</li>
+      <li>材质：高温结晶釉瓷 + 316 不锈钢滤网</li>
+      <li>展台：星环悬浮底座，自动旋转展示</li>
+    </ul>
+    <p class="note">本页面为 Visual Coding 参考成品：Canvas 伪 3D 自绘，无图片素材、无第三方库，离线打开即可运行。</p>
+  </aside>
+</main>
+<script src="geometry.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
