@@ -355,8 +355,10 @@
     // equilibria can otherwise shift abruptly when a pair crosses the
     // minDist threshold (observed 9-21px snaps at some pitch/explode
     // combos even with the direction turn cap). The point glides to
-    // the relaxed target over the next frames instead; spacing may
-    // dip below minDist briefly during that glide.
+    // the relaxed target over the next frames instead. The hard
+    // spacing floor below then re-separates any pair the cap left
+    // overlapping (fast drags collapsed pairs to 1.9-7.8px, causing
+    // mispicks): recognisable, clickable spacing wins over the cap.
     if (prev) {
       pts.forEach(function (p, i) {
         var q = prev[i];
@@ -372,6 +374,42 @@
           clampPt(p);
         }
       });
+      // Hard spacing floor (minDist - 1.8, i.e. 28.2px at minDist 30):
+      // weighted re-separation after the cap, so the filter hotspot
+      // (weight 20 when exploded) stays pinned and lighter hotspots
+      // move aside. Runs only when prev exists; without prev the main
+      // relaxation already guarantees minDist.
+      var floor = minDist - 1.8;
+      for (var iter2 = 0; iter2 < 120; iter2++) {
+        var moved2 = false;
+        for (var a = 0; a < pts.length; a++) {
+          for (var b = a + 1; b < pts.length; b++) {
+            var ddx = pts[b].x - pts[a].x, ddy = pts[b].y - pts[a].y;
+            var dd = Math.hypot(ddx, ddy);
+            if (dd < floor) {
+              var ux2, uy2;
+              if (dd >= 0.001) { ux2 = ddx / dd; uy2 = ddy / dd; }
+              else if (prev[b] && prev[a] &&
+                       Math.hypot(prev[b].x - prev[a].x, prev[b].y - prev[a].y) > 0.001) {
+                var pdd = Math.hypot(prev[b].x - prev[a].x, prev[b].y - prev[a].y);
+                ux2 = (prev[b].x - prev[a].x) / pdd;
+                uy2 = (prev[b].y - prev[a].y) / pdd;
+              } else {
+                var ang2 = a * 2.4 + b * 1.1;
+                ux2 = Math.cos(ang2); uy2 = Math.sin(ang2);
+              }
+              var total2 = (floor - dd) + 0.2;
+              var wa = 1 / pts[a].weight, wb = 1 / pts[b].weight;
+              var shareA = wa / (wa + wb);
+              pts[a].x -= ux2 * total2 * shareA; pts[a].y -= uy2 * total2 * shareA;
+              pts[b].x += ux2 * total2 * (1 - shareA); pts[b].y += uy2 * total2 * (1 - shareA);
+              clampPt(pts[a]); clampPt(pts[b]);
+              moved2 = true;
+            }
+          }
+        }
+        if (!moved2) break;
+      }
     }
     return pts;
   }

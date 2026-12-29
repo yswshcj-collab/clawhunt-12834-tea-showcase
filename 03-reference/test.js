@@ -627,5 +627,56 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
     "px (was 21.17/12.48/42.14px)");
 }
 
+// 28. Regression round 5 (Astra recheck of 288fdb7): the temporal cap
+// let fast drags collapse hotspot pairs to 1.9-7.8px (mispick: after
+// a 16px/frame drag, filter/handle 2.16px apart, clicking the filter
+// centre popped the handle). Hard spacing floor after the cap must
+// keep every pair >= 28px during and after fast drags, while the
+// slow-crossing continuity above stays intact.
+{
+  const simDrag = (w, h, pitch, e, pxPerFrame, dragFrames, afterFrames) => {
+    let yaw = 0.6, prev = null, minPair = Infinity, badPick = 0;
+    for (let f = 0; f < dragFrames + afterFrames; f++) {
+      if (f < dragFrames) yaw += pxPerFrame * 0.01; // app: yaw += dx*0.01
+      const bob = Math.sin((f / 60) * 1.4) * G.BOB_AMP;
+      const v = G.fitView(w, h, { yaw, pitch, explode: e, zoom: 1 });
+      const disp = G.declutterHotspots(
+        G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, bob)), w, h, 30,
+        { meta: G.hotspotMeta(yaw, e), prev });
+      for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) {
+        minPair = Math.min(minPair, Math.hypot(disp[i].x - disp[j].x, disp[i].y - disp[j].y));
+      }
+      if (f >= dragFrames) {
+        const fc = G.project(G.partCentreWorld(G.HOTSPOTS[1], e, bob), v);
+        const hit = G.pickHotspot(disp, fc.x, fc.y, 26);
+        if (!hit || hit.index !== 1) badPick++;
+      }
+      prev = disp;
+    }
+    return { minPair, badPick };
+  };
+  let worstPair = Infinity, badPicks = 0;
+  for (const px of [6, 10, 16, 20]) {
+    for (const e of [0, 1]) {
+      const r = simDrag(351, 347, 0.28, e, px, 30, 20);
+      worstPair = Math.min(worstPair, r.minPair); badPicks += r.badPick;
+    }
+  }
+  for (const [w, h, pitch, e, px] of
+       [[351, 347, 0.13, 0, 6], [351, 347, 0.69, 0, 10], [800, 560, 0.11, 1, 10]]) {
+    const r = simDrag(w, h, pitch, e, px, 30, 20);
+    worstPair = Math.min(worstPair, r.minPair); badPicks += r.badPick;
+  }
+  check("fast drag keeps hotspot spacing >= 28px (6-20px/frame)",
+    worstPair >= 28, "minPair=" + worstPair.toFixed(2) + "px (was 1.88-7.81px)");
+  check("filter centre pick after fast drag release (20 frames)",
+    badPicks === 0, "bad=" + badPicks);
+  const mispick = simDrag(351, 347, -0.49, 0.75, 16, 8, 20);
+  check("Astra mispick scene: spacing and filter pick after release",
+    mispick.minPair >= 28 && mispick.badPick === 0,
+    "minPair=" + mispick.minPair.toFixed(2) + "px badPick=" + mispick.badPick +
+    " (was 2.16px, picked handle)");
+}
+
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);
