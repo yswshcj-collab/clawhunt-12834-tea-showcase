@@ -284,7 +284,9 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
   seq.push(tr.down(2, 200, 200) === false);          // second finger rejected
   seq.push(tr.move(2, 260, 200) === null);           // cannot rotate scene
   const mv = tr.move(1, 130, 110);
-  seq.push(mv && mv.dx === 30 && mv.dy === 10);
+  // 6px rotation deadzone: delta is the excess beyond 6px along the drag
+  // vector (dist=31.6, factor=(31.6-6)/31.6=0.81, dx=24.3, dy=8.1).
+  seq.push(mv && Math.abs(mv.dx - 24.3) < 0.2 && Math.abs(mv.dy - 8.1) < 0.2 && mv.rotating);
   seq.push(tr.cancel(1) === true && !tr.active());   // pointercancel
   seq.push(tr.up(1) === null);                       // no click after cancel
   seq.push(tr.down(3, 50, 50) === true);
@@ -305,6 +307,243 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
     ok = ok && Number.isFinite(v.fit + v.scale + v.cx + v.cy) && v.fit > 0 && v.scale > 0;
   }
   check("tiny canvas fit guard", ok);
+}
+
+// 21. Regression round 3 P1: exploded, pitch=0.75, clicking the filter
+// centre hits the filter hotspot at the side profiles too. Uses the
+// final decluttered display coordinates (what app.js picks from), with
+// hotspotMeta: filter pinned, faded spout/handle yield. Previously
+// yaw 84-96deg picked spout and 263-276deg picked handle.
+{
+  const D = Math.PI / 180;
+  for (const [w, h] of [[800, 560], [351, 347]]) {
+    let bad = [];
+    for (const [lo, hi] of [[80, 100], [260, 280]]) {
+      for (let yaw = lo; yaw <= hi; yaw += 2) {
+        const v = G.fitView(w, h, { yaw: yaw * D, pitch: 0.75, zoom: 1, explode: 1 });
+        const disp = G.declutterHotspots(
+          G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, 1, 0)), w, h, 30,
+          { meta: G.hotspotMeta(yaw * D, 1) });
+        const fc = G.project(G.partCentreWorld(G.HOTSPOTS[1], 1, 0), v);
+        const hit = G.pickHotspot(disp, fc.x, fc.y, 26);
+        if (!hit || hit.index !== 1) bad.push(yaw + ":" + (hit ? G.HOTSPOTS[hit.index].id : "null"));
+      }
+    }
+    check("filter centre pick at side profiles " + w + "x" + h, bad.length === 0,
+      bad.length ? "bad=" + bad.join(",") : "yaw80-100+260-280 step2 all filter");
+  }
+  // Every hotspot display centre picks itself (faded ones included:
+  // declutter spacing 30 > pick radius 26, so no visible rival in range).
+  let badSelf = 0;
+  for (const [w, h] of [[800, 560], [351, 347]]) {
+    for (let yaw = 0; yaw < 360; yaw += 10) {
+      for (const pitch of [-0.55, 0.28, 0.75]) {
+        for (const e of [0, 1]) {
+          const v = G.fitView(w, h, { yaw: yaw * Math.PI / 180, pitch, zoom: 1, explode: e });
+          const disp = G.declutterHotspots(
+            G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, 0)), w, h, 30,
+            { meta: G.hotspotMeta(yaw * Math.PI / 180, e) });
+          disp.forEach((p, i) => {
+            const hit = G.pickHotspot(disp, p.x, p.y, 26);
+            if (!hit || hit.index !== i) badSelf++;
+          });
+        }
+      }
+    }
+  }
+  check("hotspot centre picks itself (sweep)", badSelf === 0, "bad=" + badSelf);
+}
+
+// 22. Regression round 3 P1: micro-drag cannot swap the pick.
+// 351x347 exploded yaw=269.7 pitch=0.02: press spout hotspot, move 1px,
+// release -> still spout, no rotation emitted. Declutter direction is
+// kept across anchor crossings (chained prev), drag past 6px rotates.
+{
+  const D = Math.PI / 180;
+  const sceneAt = (yawDeg, prev) => {
+    const v = G.fitView(351, 347, { yaw: yawDeg * D, pitch: 0.02, zoom: 1, explode: 1 });
+    return G.declutterHotspots(
+      G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, 1, 0)), 351, 347, 30,
+      { meta: G.hotspotMeta(yawDeg * D, 1), prev: prev || null });
+  };
+  const disp0 = sceneAt(269.7, null);
+  const tr = G.createPointerTracker();
+  const press = G.pickHotspot(disp0, disp0[2].x, disp0[2].y, 26);
+  tr.down(1, disp0[2].x, disp0[2].y, press.index);
+  const mv1 = tr.move(1, disp0[2].x + 1, disp0[2].y);
+  const up1 = tr.up(1);
+  check("1px tremor: no rotation, release picks pressed hotspot",
+    mv1.dx === 0 && mv1.dy === 0 && !mv1.rotating &&
+    up1.click && up1.pressIndex === 2,
+    "press=" + G.HOTSPOTS[press.index].label + " release=" + G.HOTSPOTS[up1.pressIndex].label);
+  let prev = null, maxJump = 0;
+  for (const [lo, hi] of [[265, 275], [85, 95]]) {
+    prev = null;
+    for (let yaw = lo; yaw <= hi + 1e-9; yaw += 0.1) {
+      const disp = sceneAt(yaw, prev);
+      if (prev) disp.forEach((p, i) => {
+        maxJump = Math.max(maxJump, Math.hypot(p.x - prev[i].x, p.y - prev[i].y));
+      });
+      prev = disp;
+    }
+  }
+  check("declutter direction continuous through crossings", maxJump < 2,
+    "maxJump=" + maxJump.toFixed(2) + "px/0.1deg (was 30.25px in 1px drag)");
+  // Synthetic crossing: anchors swap sides, prev direction must hold.
+  const prevPair = [{ x: 85, y: 100 }, { x: 115, y: 100 }];
+  const crossed = G.declutterHotspots(
+    [{ x: 102, y: 100, depth: 0, scale: 1 }, { x: 99, y: 100, depth: 0, scale: 1 }],
+    351, 347, 30, { prev: prevPair });
+  check("crossed anchors keep prev separation direction",
+    crossed[0].x < crossed[1].x &&
+    Math.abs(crossed[0].x - 85) < 6 && Math.abs(crossed[1].x - 115) < 6,
+    "disp=" + crossed.map(p => p.x.toFixed(1)).join(","));
+  const tr2 = G.createPointerTracker();
+  tr2.down(1, 100, 100, 2);
+  const under = tr2.move(1, 105, 100);
+  const over = tr2.move(1, 120, 100);
+  const up2 = tr2.up(1);
+  check("drag past 6px rotates and does not click",
+    under.dx === 0 && over.dx === 14 && over.rotating && !up2.click,
+    "under6 dx=" + under.dx + " at20 dx=" + over.dx);
+}
+
+// 23. Regression round 3 P2: layer labels never cover a hotspot centre.
+// Failing scene was phone explode=0.5 yaw=224 pitch=0.72 (filter label
+// covered the handle dot); sweep all three labels on the phone canvas.
+{
+  const labelBoxAt = (w, h, yawDeg, pitch, e) => {
+    const v = G.fitView(w, h, { yaw: yawDeg * Math.PI / 180, pitch, zoom: 1, explode: e });
+    const disp = G.declutterHotspots(
+      G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, 0)), w, h, 30,
+      { meta: G.hotspotMeta(yawDeg * Math.PI / 180, e) });
+    const centre = G.project([0, 0, 0], v);
+    const anchors = [
+      [G.project([0, 0.62 + G.layerOffset("filter", e), 0], v), 0.62, 0],
+      [G.project([0, 0.92 + G.layerOffset("lid", e), 0], v), 0.66, -0.10],
+      [centre, 1.05, 0.35]
+    ];
+    return anchors.map(([a, dx, dy]) => {
+      const pos = G.clampLabel(a.x + centre.scale * dx, a.y + centre.scale * dy, 39, w, h);
+      return G.avoidLabelBox({ x: pos.x - 4, y: pos.y - 13, w: 47, h: 18 }, disp, w, h);
+    }).map(box => ({ box, disp }));
+  };
+  const covers = ({ box, disp }) => disp.some(p =>
+    p.x >= box.x - 2 && p.x <= box.x + box.w + 2 &&
+    p.y >= box.y - 2 && p.y <= box.y + box.h + 2);
+  const sceneBoxes = labelBoxAt(351, 347, 224, 0.72, 0.5);
+  check("filter label avoids handle hotspot (yaw224 scene)",
+    !sceneBoxes.some(covers),
+    "filterLabelBox x=" + sceneBoxes[0].box.x.toFixed(1) +
+    " handle x=" + sceneBoxes[0].disp[3].x.toFixed(1));
+  let bad = 0, total = 0;
+  for (let yaw = 0; yaw < 360; yaw += 10) {
+    for (const pitch of [0, 0.28, 0.72, 0.75]) {
+      for (const e of [0.5, 1]) {
+        for (const item of labelBoxAt(351, 347, yaw, pitch, e)) {
+          total++;
+          const b = item.box;
+          if (covers(item) || b.x < 0 || b.y < 0 || b.x + b.w > 351 || b.y + b.h > 347) bad++;
+        }
+      }
+    }
+  }
+  check("labels avoid hotspot centres (phone sweep)", bad === 0,
+    "bad=" + bad + "/" + total);
+}
+
+// 24/25. Regression round 3 P2: handle upper endpoint attaches to the
+// body silhouette and the spout hotspot sits inside the spout outline.
+// Threshold: inside the outline, or within 6px of it (stroke covers).
+{
+  const distSeg = (px, py, a, b) => {
+    const vx = b[0] - a[0], vy = b[1] - a[1], den = vx * vx + vy * vy;
+    const t = den ? Math.max(0, Math.min(1, ((px - a[0]) * vx + (py - a[1]) * vy) / den)) : 0;
+    return Math.hypot(px - (a[0] + vx * t), py - (a[1] + vy * t));
+  };
+  const insidePoly = (px, py, poly) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+      if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) c = !c;
+    }
+    return c;
+  };
+  const distToPoly = (px, py, poly) => {
+    let d = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      d = Math.min(d, distSeg(px, py, poly[i], poly[(i + 1) % poly.length]));
+    }
+    return d;
+  };
+  // Body silhouette polygon, mirroring app.js drawTeapot constants.
+  const bez = (p0, c1, c2, p1, t) => {
+    const u = 1 - t;
+    return [u*u*u*p0[0] + 3*u*u*t*c1[0] + 3*u*t*t*c2[0] + t*t*t*p1[0],
+            u*u*u*p0[1] + 3*u*u*t*c1[1] + 3*u*t*t*c2[1] + t*t*t*p1[1]];
+  };
+  const quad = (p0, c, p1, t) => {
+    const u = 1 - t;
+    return [u*u*p0[0] + 2*u*t*c[0] + t*t*p1[0], u*u*p0[1] + 2*u*t*c[1] + t*t*p1[1]];
+  };
+  const v = G.fitView(800, 560, { yaw: 0, pitch: 0.28, zoom: 1, explode: 0 });
+  const centre = G.project([0, 0, 0], v), s = centre.scale;
+  const A = [-0.52, -0.62], B = [-0.55, 0.82], C = [0.55, 0.82], Dd = [0.52, -0.62];
+  const body = [];
+  for (let i = 0; i <= 40; i++) body.push(bez(A, [-1.02, -0.3], [-0.98, 0.55], B, i / 40));
+  for (let i = 1; i <= 20; i++) body.push(quad(B, [0, 0.98], C, i / 20));
+  for (let i = 1; i <= 40; i++) body.push(bez(C, [0.98, 0.55], [1.02, -0.3], Dd, i / 40));
+  for (let i = 1; i <= 20; i++) body.push(quad(Dd, [0, -0.78], A, i / 20));
+  const bodyPx = body.map(p => [centre.x + p[0] * s, centre.y + p[1] * s]);
+  const hp = G.handleShape(0).map(p => G.project(p, v));
+  const upper = hp[0];
+  const upperDist = distToPoly(upper.x, upper.y, bodyPx);
+  check("handle upper endpoint attached to body (inside or <=6px)",
+    insidePoly(upper.x, upper.y, bodyPx) || upperDist <= 6,
+    "inside=" + insidePoly(upper.x, upper.y, bodyPx) +
+    " distToOutline=" + upperDist.toFixed(1) + "px (was 27.5px outside)");
+  const sp = G.spoutShape(0);
+  const quadW = (p0, c, p1, t) => {
+    const q = quad(p0, c, p1, t); return [q[0], q[1], 0];
+  };
+  const outline = [];
+  for (let i = 0; i <= 40; i++) outline.push(G.project(quadW(sp.baseTop, sp.ctrlTop, sp.tip, i / 40), v));
+  for (let i = 1; i <= 40; i++) outline.push(G.project(quadW(sp.tip, sp.ctrlBottom, sp.baseBottom, i / 40), v));
+  const outlinePx = outline.map(p => [p.x, p.y]);
+  const hs = G.hotspotScreen(G.HOTSPOTS[2], v, 0);
+  const hsDist = distToPoly(hs.x, hs.y, outlinePx);
+  check("spout hotspot inside spout outline (or <=6px)",
+    insidePoly(hs.x, hs.y, outlinePx) || hsDist <= 6,
+    "inside=" + insidePoly(hs.x, hs.y, outlinePx) +
+    " distToOutline=" + hsDist.toFixed(1) + "px (was 13.3px above outline)");
+}
+
+// 26. Actual drawn pulse margin (round 3 P2): sceneBounds' 10.0px worst
+// margin is a boundary estimate including a 12px pad; the real pulse
+// radius is at most 5+1.6+5=11.6px. Measure the decluttered display
+// points' actual pulse edge margin on the phone canvas, exploded.
+{
+  let minMargin = Infinity, worst = "";
+  for (let yaw = 0; yaw < 360; yaw += 2) {
+    for (const pitch of [-0.55, -0.37, 0, 0.28, 0.75]) {
+      for (const bob of [-G.BOB_AMP, G.BOB_AMP]) {
+        const v = G.fitView(351, 347, { yaw: yaw * Math.PI / 180, pitch, zoom: 1, explode: 1 });
+        const disp = G.declutterHotspots(
+          G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, 1, bob)), 351, 347, 30,
+          { meta: G.hotspotMeta(yaw * Math.PI / 180, 1) });
+        disp.forEach((p, i) => {
+          const m = Math.min(p.x - 11.6, 351 - p.x - 11.6, p.y - 11.6, 347 - p.y - 11.6);
+          if (m < minMargin) {
+            minMargin = m;
+            worst = "yaw=" + yaw + " pitch=" + pitch + " " + G.HOTSPOTS[i].id;
+          }
+        });
+      }
+    }
+  }
+  check("actual pulse edge margin >= 8px (phone, exploded)", minMargin >= 8,
+    "minMargin=" + minMargin.toFixed(2) + "px at " + worst +
+    " (bounds estimate 10.0px incl. 12px pad)");
 }
 
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");

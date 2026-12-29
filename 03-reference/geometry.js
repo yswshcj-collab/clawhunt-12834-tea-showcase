@@ -32,7 +32,9 @@
     // centre hits it at every yaw/pitch.
     { id: "filter", layer: "filter", label: "茶滤网", point: [0.15, 0.62, 0.05],
       text: "茶滤网：316 不锈钢细密滤网，可整层取出清洗，茶汤流速均匀不堵叶。" },
-    { id: "spout", layer: "body", label: "壶嘴", point: [1.05, 0.42, 0],
+    // Inside the drawn spout outline (upper edge at x=1.08 is y~0.33,
+    // lower edge y~0.23), so the dot sits on the spout, not above it.
+    { id: "spout", layer: "body", label: "壶嘴", point: [1.08, 0.28, 0],
       text: "壶嘴：内壁收分导流，出水成柱、断水利落，嘴尖做了防滴釉处理。" },
     { id: "handle", layer: "body", label: "壶把", point: [-1.02, 0.45, 0],
       text: "壶把：中空隔热结构，满壶热水时把手温度仍可直接握持。" },
@@ -127,7 +129,7 @@
 
   // Spout outline in world coordinates (same source the renderer draws and
   // the tests check). Projecting these points makes the drawn spout follow
-  // yaw exactly like the spout hotspot at [1.05, 0.42, 0]: at yaw=180deg
+  // yaw exactly like the spout hotspot at [1.08, 0.28, 0]: at yaw=180deg
   // the spout and its hotspot are on the left, handle+hotspot on the right.
   function spoutShape(bob) {
     var b = bob || 0;
@@ -150,7 +152,9 @@
   // width foreshortens to near zero instead of flipping sides.
   function handleShape(bob) {
     var b = bob || 0;
-    var p0 = [-0.74, 0.66 + b, 0], c = [-1.34, 0.46 + b, 0], p1 = [-0.76, 0.02 + b, 0];
+    // Upper endpoint tucked inside the body silhouette (shoulder), so
+    // the handle visibly attaches instead of floating beside the body.
+    var p0 = [-0.55, 0.58 + b, 0], c = [-1.34, 0.46 + b, 0], p1 = [-0.76, 0.02 + b, 0];
     var pts = [];
     for (var i = 0; i <= 16; i++) {
       var t = i / 16, u = 1 - t;
@@ -251,12 +255,41 @@
     };
   }
 
+  // Per-hotspot display/pick metadata at a given yaw/explode.
+  // weight: declutter stiffness (higher moves less). The exploded filter
+  // hotspot is pinned inside the filter ellipse; spout/handle hotspots
+  // whose part has faded out at the side profile (alpha < 0.35) yield:
+  // they move aside in declutter and never steal a pick from a visible
+  // part (they stay pickable when no visible hotspot is in radius).
+  function hotspotMeta(yaw, explode) {
+    var alpha = sideAlpha(yaw), e = clampExplode(explode);
+    return HOTSPOTS.map(function (h) {
+      var faded = (h.id === "spout" || h.id === "handle") && alpha < 0.35;
+      var weight = 1;
+      if (h.id === "filter" && e > 0.02) weight = 20;
+      if (faded) weight = 0.2;
+      return { weight: weight, faded: faded, alpha: alpha };
+    });
+  }
+
   // Push hotspot display points apart to at least minDist px (leader
   // lines are drawn from the true anchor ox/oy to the display point),
   // clamped inside the canvas. Deterministic relaxation.
-  function declutterHotspots(points, width, height, minDist) {
-    var pts = points.map(function (p) {
-      return { x: p.x, y: p.y, ox: p.x, oy: p.y, depth: p.depth, scale: p.scale };
+  // opts.meta: hotspotMeta() array (stiffness + faded flags).
+  // opts.prev: previous frame's display points. When two anchors cross
+  // (near-coincident, separation direction about to flip), the previous
+  // separation direction is kept, so display points swap gradually
+  // through the crossing instead of jumping ~minDist in one frame.
+  function declutterHotspots(points, width, height, minDist, opts) {
+    var meta = (opts && opts.meta) || null;
+    var prev = (opts && opts.prev) || null;
+    var pts = points.map(function (p, i) {
+      var m = meta && meta[i];
+      return {
+        x: p.x, y: p.y, ox: p.x, oy: p.y, depth: p.depth, scale: p.scale,
+        weight: m ? m.weight : (p.weight || 1),
+        faded: m ? m.faded : !!p.faded
+      };
     });
     var lo = 14;
     function clampPt(p) {
@@ -271,14 +304,22 @@
           var dx = pts[j].x - pts[i].x, dy = pts[j].y - pts[i].y;
           var d = Math.hypot(dx, dy);
           if (d < minDist) {
-            var push = (minDist - d) / 2 + 0.1;
             var ux, uy;
-            if (d < 0.001) { // coincident: separate along a fixed diagonal
+            var pvx = prev && prev[j] && prev[i] ? prev[j].x - prev[i].x : 0;
+            var pvy = prev && prev[j] && prev[i] ? prev[j].y - prev[i].y : 0;
+            var pd = Math.hypot(pvx, pvy);
+            if (pd > minDist * 0.8 && (d < 0.001 || (dx * pvx + dy * pvy) < 0)) {
+              // Anchors crossing: keep last frame's separation direction.
+              ux = pvx / pd; uy = pvy / pd;
+            } else if (d < 0.001) { // coincident: separate along a fixed diagonal
               var ang = (i * 2.4 + j * 1.1);
               ux = Math.cos(ang); uy = Math.sin(ang);
             } else { ux = dx / d; uy = dy / d; }
-            pts[i].x -= ux * push; pts[i].y -= uy * push;
-            pts[j].x += ux * push; pts[j].y += uy * push;
+            var total = (minDist - d) + 0.2;
+            var wi = 1 / pts[i].weight, wj = 1 / pts[j].weight;
+            var shareI = wi / (wi + wj);
+            pts[i].x -= ux * total * shareI; pts[i].y -= uy * total * shareI;
+            pts[j].x += ux * total * (1 - shareI); pts[j].y += uy * total * (1 - shareI);
             clampPt(pts[i]); clampPt(pts[j]);
             moved = true;
           }
@@ -298,31 +339,88 @@
     };
   }
 
+  // Shift a label box (top-left x/y, w/h) so it covers no hotspot centre
+  // (2px pad), staying inside the canvas. Tries nearby offsets in order
+  // of increasing displacement; if none is clean, returns the candidate
+  // covering the fewest centres. Deterministic.
+  function avoidLabelBox(box, points, width, height) {
+    function clampBox(b) {
+      return {
+        x: clamp(b.x, 2, Math.max(2, width - b.w - 2)),
+        y: clamp(b.y, 2, Math.max(2, height - b.h - 2)),
+        w: b.w, h: b.h
+      };
+    }
+    function covered(b) {
+      var n = 0;
+      points.forEach(function (p) {
+        if (p.x >= b.x - 2 && p.x <= b.x + b.w + 2 &&
+            p.y >= b.y - 2 && p.y <= b.y + b.h + 2) n++;
+      });
+      return n;
+    }
+    var base = clampBox(box);
+    if (covered(base) === 0) return base;
+    var offsets = [];
+    [0, -26, 26, -52, 52, -78, 78].forEach(function (dy) {
+      [0, -(box.w + 20), 20, -70, 70].forEach(function (dx) {
+        if (dx !== 0 || dy !== 0) offsets.push([dx, dy]);
+      });
+    });
+    offsets.sort(function (a, b) {
+      return Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]);
+    });
+    var best = base, bestCovered = covered(base);
+    for (var k = 0; k < offsets.length; k++) {
+      var cand = clampBox({ x: base.x + offsets[k][0], y: base.y + offsets[k][1], w: box.w, h: box.h });
+      var c = covered(cand);
+      if (c === 0) return cand;
+      if (c < bestCovered) { best = cand; bestCovered = c; }
+    }
+    return best;
+  }
+
   // Single-pointer drag tracker: a second finger can never hijack or
   // rotate the scene; cancel / lost capture ends the drag with no click.
+  // Rotation deadzone: cumulative displacement under 6px emits no
+  // rotation delta and release counts as a click on the hotspot pressed
+  // at pointerdown (pressIndex), so a 1px tremor cannot swap the pick.
+  // Past 6px, deltas are the excess beyond the deadzone, continuous.
   function createPointerTracker() {
-    var activeId = null, lastX = 0, lastY = 0, moved = 0;
+    var activeId = null, downX = 0, downY = 0, moved = 0;
+    var pressIndex = null, rotating = false, lastEffX = 0, lastEffY = 0;
     return {
-      down: function (id, x, y) {
+      down: function (id, x, y, pressed) {
         if (activeId !== null) return false;
-        activeId = id; lastX = x; lastY = y; moved = 0;
+        activeId = id; downX = x; downY = y; moved = 0;
+        pressIndex = (pressed === undefined ? null : pressed);
+        rotating = false; lastEffX = 0; lastEffY = 0;
         return true;
       },
       move: function (id, x, y) {
         if (id !== activeId) return null;
-        var dx = x - lastX, dy = y - lastY;
-        moved += Math.abs(dx) + Math.abs(dy);
-        lastX = x; lastY = y;
-        return { dx: dx, dy: dy, moved: moved };
+        var tx = x - downX, ty = y - downY;
+        moved = Math.hypot(tx, ty);
+        if (moved < 6) {
+          var backX = -lastEffX, backY = -lastEffY;
+          lastEffX = 0; lastEffY = 0;
+          return { dx: backX, dy: backY, moved: moved, rotating: rotating };
+        }
+        rotating = true;
+        var f = (moved - 6) / moved;
+        var effX = tx * f, effY = ty * f;
+        var dx = effX - lastEffX, dy = effY - lastEffY;
+        lastEffX = effX; lastEffY = effY;
+        return { dx: dx, dy: dy, moved: moved, rotating: true };
       },
       up: function (id) {
         if (id !== activeId) return null;
         activeId = null;
-        return { click: moved < 6, moved: moved };
+        return { click: !rotating, moved: moved, pressIndex: pressIndex };
       },
       cancel: function (id) {
         if (id !== activeId) return false;
-        activeId = null; moved = 0;
+        activeId = null; moved = 0; pressIndex = null; rotating = false;
         return true;
       },
       active: function () { return activeId !== null; }
@@ -330,16 +428,21 @@
   }
 
   // Nearest hotspot within radius px, or null. Front-most wins ties.
+  // A faded hotspot (part invisible at side profile) never steals the
+  // pick from a visible hotspot in radius; alone in radius it still picks.
   function pickHotspot(screenPoints, mx, my, radius) {
-    var best = null;
+    var best = null, bestVisible = null;
     for (var i = 0; i < screenPoints.length; i++) {
       var p = screenPoints[i];
       var d = Math.hypot(p.x - mx, p.y - my);
-      if (d <= radius && (!best || d < best.d || (d === best.d && p.depth > best.p.depth))) {
-        best = { index: i, d: d, p: p };
-      }
+      if (d > radius) continue;
+      var cand = { index: i, d: d, p: p };
+      if (!best || d < best.d || (d === best.d && p.depth > best.p.depth)) best = cand;
+      if (!p.faded &&
+          (!bestVisible || d < bestVisible.d ||
+           (d === bestVisible.d && p.depth > bestVisible.p.depth))) bestVisible = cand;
     }
-    return best;
+    return bestVisible || best;
   }
 
   // Simple lambert-ish light factor from yaw so shading moves with rotation.
@@ -365,7 +468,9 @@
     partCentreWorld: partCentreWorld,
     spoutShape: spoutShape, handleAnchor: handleAnchor, handleShape: handleShape,
     ringSquash: ringSquash, sceneBounds: sceneBounds, fitView: fitView,
+    hotspotMeta: hotspotMeta,
     declutterHotspots: declutterHotspots, clampLabel: clampLabel,
+    avoidLabelBox: avoidLabelBox,
     createPointerTracker: createPointerTracker,
     pickHotspot: pickHotspot, lightFactor: lightFactor, shade: shade
   };

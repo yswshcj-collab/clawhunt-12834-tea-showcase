@@ -145,21 +145,25 @@
     if (e > 0.02) state.labels.push({ x: centre.x + s * 1.05, y: centre.y + s * 0.35, text: "壶身", alpha: e });
   }
 
-  // Labels are drawn last (after cups and hotspots) with a dark backing
-  // and clamped inside the canvas, so they are never occluded or clipped.
+  // Labels are drawn last (after cups and hotspots) with a dark backing,
+  // clamped inside the canvas and shifted so the box never covers a
+  // hotspot centre.
   function drawLabels(width, height) {
     ctx.font = "13px system-ui, sans-serif";
     state.labels.forEach(function (lb) {
       var tw = ctx.measureText(lb.text).width;
       var pos = G.clampLabel(lb.x, lb.y, tw, width, height);
+      var box = G.avoidLabelBox(
+        { x: pos.x - 4, y: pos.y - 13, w: tw + 8, h: 18 },
+        state.hotspotPts || [], width, height);
       ctx.globalAlpha = Math.min(1, lb.alpha * 1.4);
       ctx.fillStyle = "rgba(10,12,20,0.72)";
       ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(pos.x - 4, pos.y - 13, tw + 8, 18, 4);
-      else ctx.rect(pos.x - 4, pos.y - 13, tw + 8, 18);
+      if (ctx.roundRect) ctx.roundRect(box.x, box.y, box.w, box.h, 4);
+      else ctx.rect(box.x, box.y, box.w, box.h);
       ctx.fill();
       ctx.fillStyle = "#f3ead8";
-      ctx.fillText(lb.text, pos.x, pos.y);
+      ctx.fillText(lb.text, box.x + 4, box.y + 13);
       ctx.globalAlpha = 1;
     });
     state.labels = [];
@@ -209,7 +213,11 @@
     // hotspots: same bob as the drawn parts; overlapping dots are
     // decluttered apart with leader lines back to their true anchors.
     var rawPts = G.HOTSPOTS.map(function (h) { return G.hotspotScreen(h, v, state.explode, bob); });
-    state.hotspotPts = G.declutterHotspots(rawPts, r.width, r.height, 30);
+    state.hotspotPts = G.declutterHotspots(rawPts, r.width, r.height, 30, {
+      meta: G.hotspotMeta(state.yaw, state.explode),
+      prev: state.prevHotspotPts || null
+    });
+    state.prevHotspotPts = state.hotspotPts;
     state.hotspotPts.forEach(function (p) {
       if (Math.hypot(p.x - p.ox, p.y - p.oy) > 2) {
         ctx.beginPath(); ctx.moveTo(p.ox, p.oy); ctx.lineTo(p.x, p.y);
@@ -247,7 +255,10 @@
   }
   canvas.addEventListener("pointerdown", function (ev) {
     var p = pos(ev);
-    if (!tracker.down(ev.pointerId, p.x, p.y)) return; // second finger ignored
+    // Record the hotspot under the press: a sub-6px tremor release
+    // selects this one, even if declutter shifted dots meanwhile.
+    var pressed = state.hotspotPts ? G.pickHotspot(state.hotspotPts, p.x, p.y, 26) : null;
+    if (!tracker.down(ev.pointerId, p.x, p.y, pressed ? pressed.index : null)) return; // second finger ignored
     state.dragging = true;
     try { canvas.setPointerCapture(ev.pointerId); } catch (err) { /* noop */ }
   });
@@ -264,9 +275,13 @@
     if (!res) return;
     state.dragging = tracker.active();
     if (res.click && state.hotspotPts) {
-      var p = pos(ev);
-      var hit = G.pickHotspot(state.hotspotPts, p.x, p.y, 26);
-      if (hit) selectHotspot(hit.index);
+      if (res.pressIndex !== null && res.pressIndex !== undefined) {
+        selectHotspot(res.pressIndex);
+      } else {
+        var p = pos(ev);
+        var hit = G.pickHotspot(state.hotspotPts, p.x, p.y, 26);
+        if (hit) selectHotspot(hit.index);
+      }
     }
   }
   canvas.addEventListener("pointerup", function (ev) { endPointer(ev, false); });
@@ -308,6 +323,7 @@
   });
   document.getElementById("reset-btn").addEventListener("click", function () {
     state.yaw = 0.6; state.pitch = 0.28; state.zoom = 1; state.explodeTarget = 0;
+    state.prevHotspotPts = null; // view jumped: drop declutter direction memory
   });
 
   resize();
