@@ -380,6 +380,7 @@
       // move aside. Runs only when prev exists; without prev the main
       // relaxation already guarantees minDist.
       var floor = minDist - 1.8;
+      function applyFloor() {
       for (var iter2 = 0; iter2 < 120; iter2++) {
         var moved2 = false;
         for (var a = 0; a < pts.length; a++) {
@@ -399,7 +400,11 @@
                 ux2 = Math.cos(ang2); uy2 = Math.sin(ang2);
               }
               var total2 = (floor - dd) + 0.2;
-              var wa = 1 / pts[a].weight, wb = 1 / pts[b].weight;
+              // A gliding (stranded) point is temporarily heavy so
+              // neighbours step aside instead of pushing it back into
+              // the equilibrium it is escaping.
+              var wa = 1 / (pts[a].gliding ? Math.max(pts[a].weight, 20) : pts[a].weight);
+              var wb = 1 / (pts[b].gliding ? Math.max(pts[b].weight, 20) : pts[b].weight);
               var shareA = wa / (wa + wb);
               pts[a].x -= ux2 * total2 * shareA; pts[a].y -= uy2 * total2 * shareA;
               pts[b].x += ux2 * total2 * (1 - shareA); pts[b].y += uy2 * total2 * (1 - shareA);
@@ -409,6 +414,45 @@
           }
         }
         if (!moved2) break;
+      }
+      }
+      applyFloor();
+      // Convergence glide: cap + floor can reach an equilibrium far
+      // from the anchor layout after a fast drag at some zoom/pitch
+      // combos (a hotspot stayed 94.9px from its anchor 5s after
+      // release). When the scene is nearly static (anchors moved
+      // < 2.5px since last frame), glide any point stranded > 35px
+      // from the no-prev target layout toward that target, at most
+      // 3px per call, then re-apply the spacing floor (gliding point
+      // temporarily heavy) so it detours around neighbours instead
+      // of overlapping them. The 35px threshold stays above the
+      // <= 28.8px target offset seen in slow anchor crossings, so
+      // slow-rotation continuity is untouched.
+      var maxAnchorMove = 0;
+      pts.forEach(function (p, i) {
+        var q = prev[i];
+        if (q && q.ox !== undefined && q.oy !== undefined) {
+          maxAnchorMove = Math.max(maxAnchorMove,
+            Math.hypot(p.ox - q.ox, p.oy - q.oy));
+        }
+      });
+      if (maxAnchorMove < 2.5) {
+        var target = declutterHotspots(points, width, height, minDist,
+          { meta: meta, prev: null });
+        var glided = false;
+        pts.forEach(function (p, i) {
+          var tx = target[i].x - p.x, ty = target[i].y - p.y;
+          var td = Math.hypot(tx, ty);
+          if (td > 35) {
+            var step = Math.min(3, td * 0.1);
+            p.x += tx * step / td; p.y += ty * step / td;
+            clampPt(p);
+            p.gliding = true;
+            glided = true;
+          }
+        });
+        if (glided) applyFloor();
+        pts.forEach(function (p) { delete p.gliding; });
       }
     }
     return pts;

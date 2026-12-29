@@ -678,5 +678,43 @@ for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
     " (was 2.16px, picked handle)");
 }
 
+// 29. Regression round 6 (Astra recheck of 35a4a70): cap + spacing
+// floor could strand a hotspot far from its anchor after a fast drag
+// at some zoom/pitch combos (94.94px / 96.65px off, still there 4-5s
+// after release). Convergence glide must return every hotspot to the
+// no-prev target layout within 300 frames, spacing >= 28px throughout.
+{
+  const simStranded = (w, h, pitch, e, zoom, px, dragFrames, afterFrames) => {
+    let yaw = 0.6, prev = null, disp = null, minPair = Infinity, raw = null;
+    for (let f = 0; f < dragFrames + afterFrames; f++) {
+      if (f < dragFrames) yaw += px * 0.01;
+      const bob = Math.sin((f / 60) * 1.4) * G.BOB_AMP;
+      const v = G.fitView(w, h, { yaw, pitch, explode: e, zoom });
+      raw = G.HOTSPOTS.map(hs => G.hotspotScreen(hs, v, e, bob));
+      disp = G.declutterHotspots(raw, w, h, 30,
+        { meta: G.hotspotMeta(yaw, e), prev });
+      for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) {
+        minPair = Math.min(minPair, Math.hypot(disp[i].x - disp[j].x, disp[i].y - disp[j].y));
+      }
+      prev = disp;
+    }
+    const target = G.declutterHotspots(raw, w, h, 30,
+      { meta: G.hotspotMeta(yaw, e) });
+    const maxTd = Math.max(...disp.map((p, i) =>
+      Math.hypot(p.x - target[i].x, p.y - target[i].y)));
+    return { minPair, maxTd };
+  };
+  const a = simStranded(448, 340, 0.5, 0.25, 0.6, 16, 20, 300);
+  check("stranded hotspot reconverges scene A (448x340 zoom0.6)",
+    a.maxTd <= 2 && a.minPair >= 28,
+    "maxDistToTarget=" + a.maxTd.toFixed(2) + "px minPair=" + a.minPair.toFixed(2) +
+    "px (was spout 94.94px off anchor after 300 frames)");
+  const b = simStranded(800, 560, -0.49, 0.75, 1.9, 6, 20, 240);
+  check("stranded hotspot reconverges scene B (800x560 zoom1.9)",
+    b.maxTd <= 2 && b.minPair >= 28,
+    "maxDistToTarget=" + b.maxTd.toFixed(2) + "px minPair=" + b.minPair.toFixed(2) +
+    "px (was handle ~96px off anchor after 240 frames)");
+}
+
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);
