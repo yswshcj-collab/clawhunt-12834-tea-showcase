@@ -32,7 +32,8 @@ const knobBase = G.hotspotScreen(G.HOTSPOTS[0], view, 0);
 check("lid knob moves with pitch", Math.abs(knobPitch.y - knobBase.y) > 1);
 const lid0 = G.hotspotScreen(G.HOTSPOTS[0], view, 0);
 const lid1 = G.hotspotScreen(G.HOTSPOTS[0], view, 1);
-check("lid hotspot rises when exploded", lid1.y < lid0.y - 50,
+// Fixed test view (scale=150, no fit): see rubric for the fitted-view口径 too.
+check("lid hotspot rises when exploded (fixed view)", lid1.y < lid0.y - 50,
   "dy=" + (lid0.y - lid1.y).toFixed(1) + "px");
 
 // 3. Explode gaps monotonic at 0 / 0.5 / 1.
@@ -118,6 +119,193 @@ for (const [w, h] of [[800, 560], [351, 347], [375, 560]]) {
 // Unexploded desktop view is unshrunk (fit only engages when needed).
 const v0 = G.fitView(800, 560, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0 });
 check("unexploded desktop fit=1", v0.fit === 1, "fit=" + v0.fit.toFixed(3));
+
+
+// 11. Regression round 2: fully exploded, the *drawn* scene bounds (ring
+// ellipse, cups at worst yaw, labels, hotspot pulses) stay inside the
+// canvas at zoom<=1 across pitch extremes and sizes.
+{
+  let worstMargin = Infinity, worstCase = "";
+  for (const [w, h] of [[800, 560], [351, 347], [375, 560], [1024, 600]]) {
+    for (const pitch of [-0.55, -0.37, 0, 0.28, 0.75]) {
+      for (const zoom of [1, 0.8, 0.6]) {
+        const v = G.fitView(w, h, { yaw: 0.6, pitch, zoom, explode: 1 });
+        const b = G.sceneBounds(pitch, 1, Math.min(w, h) * 0.30);
+        const m = Math.min(
+          v.cx + b.minX * v.fit * zoom, w - (v.cx + b.maxX * v.fit * zoom),
+          v.cy + b.minY * v.fit * zoom, h - (v.cy + b.maxY * v.fit * zoom));
+        if (m < worstMargin) { worstMargin = m; worstCase = w + "x" + h + " pitch=" + pitch + " zoom=" + zoom; }
+      }
+    }
+  }
+  check("exploded bounds in canvas (pitch/size/zoom sweep)", worstMargin >= 0,
+    "worstMargin=" + worstMargin.toFixed(1) + "px at " + worstCase);
+  // Explicit ring/cup bottoms at the previously failing pitches.
+  for (const pitch of [0.28, 0.75]) {
+    const v = G.fitView(800, 560, { yaw: 0.6, pitch, zoom: 1, explode: 1 });
+    const rc = G.project([0, G.RING.y, 0], v);
+    const ringBottom = rc.y + rc.scale * G.RING.radius * G.ringSquash(pitch);
+    let cupBottom = -Infinity;
+    for (let yaw = 0; yaw < 360; yaw += 2) {
+      const vv = G.fitView(800, 560, { yaw: yaw * Math.PI / 180, pitch, zoom: 1, explode: 1 });
+      for (const a of G.CUP.angles) {
+        const p = G.project([Math.cos(a) * G.CUP.radius, G.CUP.y, Math.sin(a) * G.CUP.radius], vv);
+        cupBottom = Math.max(cupBottom, p.y + p.scale * G.CUP.size * 0.87);
+      }
+    }
+    check("ring+cup bottoms in canvas pitch=" + pitch, ringBottom <= 560 && cupBottom <= 560,
+      "ringBottom=" + ringBottom.toFixed(1) + " cupBottom=" + cupBottom.toFixed(1));
+  }
+}
+
+// 12. Zoom-out visibly shrinks even when fully exploded (base fit is
+// computed at zoom=1, user zoom applied independently).
+{
+  const v1 = G.fitView(800, 560, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 1 });
+  const v08 = G.fitView(800, 560, { yaw: 0.6, pitch: 0.28, zoom: 0.804, explode: 1 });
+  const ratio = (v08.scale * v08.zoom) / (v1.scale * v1.zoom);
+  check("zoom-out shrinks exploded scene", Math.abs(ratio - 0.804) < 0.001,
+    "effScale " + (v1.scale * v1.zoom).toFixed(1) + " -> " + (v08.scale * v08.zoom).toFixed(1));
+}
+
+// 13. Every hotspot stays on its drawn part (same bob, bound anchors);
+// clicking the filter centre hits the filter hotspot.
+{
+  let worstRel = 0, worstId = "";
+  for (const h of G.HOTSPOTS) {
+    if (h.id === "glaze") continue; // on body surface, checked separately
+    for (let yaw = 0; yaw < 360; yaw += 5) {
+      for (const pitch of [-0.55, 0.28, 0.75]) {
+        for (const bob of [-G.BOB_AMP, G.BOB_AMP]) {
+          const v = G.fitView(800, 560, { yaw: yaw * Math.PI / 180, pitch, zoom: 1, explode: 1 });
+          const hs = G.hotspotScreen(h, v, 1, bob);
+          const pc = G.project(G.partCentreWorld(h, 1, bob), v);
+          const rel = Math.hypot(hs.x - pc.x, hs.y - pc.y) / v.scale;
+          if (rel > worstRel) { worstRel = rel; worstId = h.id; }
+        }
+      }
+    }
+  }
+  check("hotspots bound to part centres", worstRel < 0.25,
+    "worst=" + worstId + " " + worstRel.toFixed(3) + " x scale");
+  const v = G.fitView(800, 560, { yaw: 113 * Math.PI / 180, pitch: 0.75, zoom: 1, explode: 1 });
+  const pts = G.HOTSPOTS.map(h => G.hotspotScreen(h, v, 1, G.BOB_AMP));
+  const fc = G.project(G.partCentreWorld(G.HOTSPOTS[1], 1, G.BOB_AMP), v);
+  const hit = G.pickHotspot(pts, fc.x, fc.y, 26);
+  check("clicking filter centre hits filter hotspot", hit && hit.index === 1,
+    "dist=" + Math.hypot(pts[1].x - fc.x, pts[1].y - fc.y).toFixed(1) + "px");
+  const gv = G.fitView(800, 560, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0 });
+  const glaze = G.hotspotScreen(G.HOTSPOTS[4], gv, 0, 0);
+  const bodyC = G.project([0, 0, 0], gv);
+  const glazeRel = Math.hypot(glaze.x - bodyC.x, glaze.y - bodyC.y) / gv.scale;
+  check("glaze hotspot on body surface", glazeRel > 0.5 && glazeRel < 1.1,
+    "rel=" + glazeRel.toFixed(3));
+}
+
+// 14. Labels clamp inside the canvas (incl. narrow canvas).
+{
+  const a = G.clampLabel(-50, -50, 40, 351, 347);
+  const b = G.clampLabel(999, 999, 40, 351, 347);
+  const c = G.clampLabel(10, 10, 400, 100, 50);
+  check("label clamp in canvas",
+    a.x >= 4 && a.y >= 10 && b.x + 40 <= 351 && b.y <= 347 - 6 && c.x === 4,
+    JSON.stringify([a, b, c]));
+}
+
+// 15. Spout/handle fade at side profile; back-facing side is behind body.
+{
+  const D = Math.PI / 180;
+  check("side alpha fades at profile",
+    G.sideAlpha(0) === 1 && G.sideAlpha(90 * D) === 0 && G.sideAlpha(270 * D) === 0 &&
+    G.sideAlpha(180 * D) === 1 && G.sideAlpha(80 * D) > 0 && G.sideAlpha(80 * D) < 0.5,
+    "alpha80=" + G.sideAlpha(80 * D).toFixed(3));
+  const tip = G.spoutShape(0).tip;
+  check("spout depth order by yaw",
+    G.sideDepth(tip, 45 * D) < 0 && G.sideDepth(tip, 225 * D) > 0 &&
+    G.sideDepth(G.handleAnchor(0), 45 * D) > 0 && G.sideDepth(G.handleAnchor(0), 225 * D) < 0);
+}
+
+// 16. Handle arc is continuous through 90deg (no flip jump), width
+// foreshortens to near zero at the profile.
+{
+  let maxJump = 0, prev = null;
+  for (let deg = 89; deg <= 91.001; deg += 0.05) {
+    const v = G.fitView(800, 560, { yaw: deg * Math.PI / 180, pitch: 0.28, zoom: 1, explode: 0 });
+    const pts = G.handleShape(0).map(p => G.project(p, v));
+    if (prev) pts.forEach((p, i) => { maxJump = Math.max(maxJump, Math.hypot(p.x - prev[i].x, p.y - prev[i].y)); });
+    prev = pts;
+  }
+  const widthAt = deg => {
+    const v = G.fitView(800, 560, { yaw: deg * Math.PI / 180, pitch: 0.28, zoom: 1, explode: 0 });
+    const xs = G.handleShape(0).map(p => G.project(p, v).x);
+    return Math.max(...xs) - Math.min(...xs);
+  };
+  check("handle continuous through 90deg", maxJump < 1 && widthAt(90) < widthAt(0) * 0.05,
+    "maxJump=" + maxJump.toFixed(3) + "px/0.05deg width0=" + widthAt(0).toFixed(1) +
+    " width90=" + widthAt(90).toFixed(1));
+}
+
+// 17. Overlapping hotspots declutter to a clickable minimum spacing,
+// staying inside the phone canvas at every yaw/pitch.
+{
+  let minDist = Infinity, inCanvas = true;
+  for (let yaw = 0; yaw < 360; yaw += 5) {
+    for (const pitch of [-0.55, -0.37, 0, 0.02, 0.28, 0.75]) {
+      for (const e of [0, 1]) {
+        const v = G.fitView(351, 347, { yaw: yaw * Math.PI / 180, pitch, zoom: 1, explode: e });
+        const pts = G.declutterHotspots(
+          G.HOTSPOTS.map(h => G.hotspotScreen(h, v, e, 0)), 351, 347, 30);
+        pts.forEach(p => { if (p.x < 0 || p.x > 351 || p.y < 0 || p.y > 347) inCanvas = false; });
+        for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) {
+          minDist = Math.min(minDist, Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y));
+        }
+      }
+    }
+  }
+  check("hotspot declutter min spacing (phone sweep)", minDist >= 28 && inCanvas,
+    "minDist=" + minDist.toFixed(1) + "px");
+}
+
+// 18. Fitted-view口径 for lid rise (actual canvas, fit applied), stated
+// alongside the fixed-view 195.4px figure in rubric/README.
+for (const [w, h, minRise] of [[800, 560, 25], [351, 347, 18]]) {
+  const va = G.fitView(w, h, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0 });
+  const vb = G.fitView(w, h, { yaw: 0.6, pitch: 0.28, zoom: 1, explode: 1 });
+  const rise = G.hotspotScreen(G.HOTSPOTS[0], va, 0).y - G.hotspotScreen(G.HOTSPOTS[0], vb, 1).y;
+  check("lid rise fitted view " + w + "x" + h, rise > minRise, "rise=" + rise.toFixed(1) + "px");
+}
+
+// 19. Pointer tracker: second finger ignored, cancel/lost-capture ends
+// drag without click, tap still clicks.
+{
+  const tr = G.createPointerTracker();
+  const seq = [];
+  seq.push(tr.down(1, 100, 100) === true);
+  seq.push(tr.down(2, 200, 200) === false);          // second finger rejected
+  seq.push(tr.move(2, 260, 200) === null);           // cannot rotate scene
+  const mv = tr.move(1, 130, 110);
+  seq.push(mv && mv.dx === 30 && mv.dy === 10);
+  seq.push(tr.cancel(1) === true && !tr.active());   // pointercancel
+  seq.push(tr.up(1) === null);                       // no click after cancel
+  seq.push(tr.down(3, 50, 50) === true);
+  const tap = tr.up(3);
+  seq.push(tap && tap.click === true);               // tap clicks
+  seq.push(tr.down(4, 0, 0) === true);
+  tr.move(4, 80, 0);
+  const drag = tr.up(4);
+  seq.push(drag && drag.click === false);            // drag does not click
+  check("pointer tracker single-pointer + cancel", seq.every(Boolean));
+}
+
+// 20. Tiny-canvas guard: fit/scale stay finite and positive.
+{
+  let ok = true;
+  for (const [w, h] of [[20, 20], [8, 8], [1, 100], [100, 1], [31, 31]]) {
+    const v = G.fitView(w, h, { yaw: 0, pitch: 0.28, zoom: 1, explode: 1 });
+    ok = ok && Number.isFinite(v.fit + v.scale + v.cx + v.cy) && v.fit > 0 && v.scale > 0;
+  }
+  check("tiny canvas fit guard", ok);
+}
 
 console.log(failures === 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
 process.exit(failures === 0 ? 0 : 1);

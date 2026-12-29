@@ -9,8 +9,9 @@
   var state = {
     yaw: 0.6, pitch: 0.28, zoom: 1, explode: 0, explodeTarget: 0,
     glaze: 0, auto: true, dragging: false, lastX: 0, lastY: 0, moved: 0,
-    selected: null, t: 0
+    selected: null, t: 0, labels: []
   };
+  var tracker = G.createPointerTracker();
 
   function resize() {
     var r = canvas.getBoundingClientRect();
@@ -37,8 +38,8 @@
   }
 
   function drawCup(v, angle, glaze) {
-    var p = G.project([Math.cos(angle) * 1.55, -0.72, Math.sin(angle) * 1.55], v);
-    var s = p.scale * 0.16;
+    var p = G.project([Math.cos(angle) * G.CUP.radius, G.CUP.y, Math.sin(angle) * G.CUP.radius], v);
+    var s = p.scale * G.CUP.size;
     ellipse(p.x, p.y + s * 0.55, s * 1.15, s * 0.32, "rgba(0,0,0,0.25)");
     ctx.beginPath();
     ctx.moveTo(p.x - s, p.y - s * 0.5);
@@ -51,9 +52,8 @@
     return p.depth;
   }
 
-  function drawTeapot(v, glaze) {
+  function drawTeapot(v, glaze, bob) {
     var e = state.explode;
-    var bob = Math.sin(state.t * 1.4) * 0.035;
     var centre = G.project([0, bob, 0], v);
     var s = centre.scale;
     // soft shadow on the ring plane
@@ -63,7 +63,10 @@
     // source as their hotspots), so at yaw=180deg both mirror to the
     // opposite side together with their hotspot dots. Whichever points
     // away from the viewer (depth < 0) is drawn behind the body.
-    var sideAlpha = 0.45 + 0.55 * Math.abs(Math.cos(state.yaw));
+    // Opacity fades to 0 at the exact side profile; whichever of
+    // spout/handle points away from the viewer is drawn behind the body
+    // so it never shows through the silhouette.
+    var alpha = G.sideAlpha(state.yaw);
     var hp = G.project(G.handleAnchor(bob), v);
     var sp = G.spoutShape(bob);
     var spoutPts = {
@@ -71,18 +74,18 @@
       tip: G.project(sp.tip, v), ctrlBottom: G.project(sp.ctrlBottom, v),
       baseBottom: G.project(sp.baseBottom, v)
     };
+    var handlePts = G.handleShape(bob).map(function (pt) { return G.project(pt, v); });
     function drawHandle() {
-      var dir = hp.x >= centre.x ? 1 : -1;
-      ctx.globalAlpha = sideAlpha;
+      if (alpha <= 0.01) return;
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
-      ctx.ellipse(hp.x, hp.y, s * 0.34, s * 0.42, -0.25 * dir,
-        dir > 0 ? Math.PI * 0.45 : Math.PI * 0.55,
-        dir > 0 ? Math.PI * 1.25 : Math.PI * 1.75, dir > 0);
+      handlePts.forEach(function (p, i) { i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y); });
       ctx.strokeStyle = glaze.dark; ctx.lineWidth = Math.max(4, s * 0.09); ctx.lineCap = "round"; ctx.stroke();
       ctx.globalAlpha = 1;
     }
     function drawSpout() {
-      ctx.globalAlpha = sideAlpha;
+      if (alpha <= 0.01) return;
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
       ctx.moveTo(spoutPts.baseTop.x, spoutPts.baseTop.y);
       ctx.quadraticCurveTo(spoutPts.ctrlTop.x, spoutPts.ctrlTop.y, spoutPts.tip.x, spoutPts.tip.y);
@@ -91,11 +94,10 @@
       ctx.strokeStyle = glaze.dark; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    if (hp.depth < 0) drawHandle();
-    // The spout is always drawn over the body silhouette (as in the
-    // original design) so it stays readable at three-quarter angles;
-    // its outline still comes from projected world points, so it mirrors
-    // with its hotspot at 180deg and foreshortens near 90/270deg.
+    var handleBehind = G.sideDepth(G.handleAnchor(bob), state.yaw) < 0;
+    var spoutBehind = G.sideDepth(sp.tip, state.yaw) < 0;
+    if (handleBehind) drawHandle();
+    if (spoutBehind) drawSpout();
 
     // body: lathe-like bezier silhouette with yaw-shifting gradient
     var grad = ctx.createLinearGradient(centre.x - s, centre.y, centre.x + s, centre.y);
@@ -115,8 +117,8 @@
     ellipse(centre.x, centre.y + s * 0.62, s * 0.82, s * 0.17, null, glaze.accent);
     ellipse(centre.x, centre.y + s * 0.86, s * 0.5, s * 0.11, glaze.dark);
 
-    if (hp.depth >= 0) drawHandle();
-    drawSpout();
+    if (!handleBehind) drawHandle();
+    if (!spoutBehind) drawSpout();
 
     // filter layer (visible as it separates)
     if (e > 0.02) {
@@ -128,7 +130,7 @@
         ctx.moveTo(fp.x + i * s * 0.13, fp.y - s * 0.1);
         ctx.lineTo(fp.x + i * s * 0.13, fp.y + s * 0.1); ctx.stroke();
       }
-      label(fp.x + s * 0.62, fp.y, "滤网层", e);
+      state.labels.push({ x: fp.x + s * 0.62, y: fp.y, text: "滤网层", alpha: e });
     }
 
     // lid
@@ -139,15 +141,28 @@
     ctx.quadraticCurveTo(lp.x, lp.y + s * 0.14, lp.x - s * 0.54, lp.y);
     ctx.closePath(); ctx.fillStyle = G.shade(glaze.body, 1.08); ctx.fill();
     ellipse(lp.x, lp.y - s * 0.34, s * 0.11, s * 0.11, glaze.accent, glaze.dark);
-    if (e > 0.02) label(lp.x + s * 0.66, lp.y - s * 0.1, "壶盖", e);
-    if (e > 0.02) label(centre.x + s * 1.05, centre.y + s * 0.35, "壶身", e);
+    if (e > 0.02) state.labels.push({ x: lp.x + s * 0.66, y: lp.y - s * 0.1, text: "壶盖", alpha: e });
+    if (e > 0.02) state.labels.push({ x: centre.x + s * 1.05, y: centre.y + s * 0.35, text: "壶身", alpha: e });
   }
 
-  function label(x, y, text, alpha) {
-    ctx.globalAlpha = Math.min(1, alpha * 1.4);
-    ctx.fillStyle = "#f3ead8"; ctx.font = "13px system-ui, sans-serif";
-    ctx.fillText(text, x, y);
-    ctx.globalAlpha = 1;
+  // Labels are drawn last (after cups and hotspots) with a dark backing
+  // and clamped inside the canvas, so they are never occluded or clipped.
+  function drawLabels(width, height) {
+    ctx.font = "13px system-ui, sans-serif";
+    state.labels.forEach(function (lb) {
+      var tw = ctx.measureText(lb.text).width;
+      var pos = G.clampLabel(lb.x, lb.y, tw, width, height);
+      ctx.globalAlpha = Math.min(1, lb.alpha * 1.4);
+      ctx.fillStyle = "rgba(10,12,20,0.72)";
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(pos.x - 4, pos.y - 13, tw + 8, 18, 4);
+      else ctx.rect(pos.x - 4, pos.y - 13, tw + 8, 18);
+      ctx.fill();
+      ctx.fillStyle = "#f3ead8";
+      ctx.fillText(lb.text, pos.x, pos.y);
+      ctx.globalAlpha = 1;
+    });
+    state.labels = [];
   }
 
   function draw() {
@@ -168,31 +183,41 @@
     ctx.globalAlpha = 1;
 
     // star ring pedestal (rotating dashes projected as ellipse)
-    var ringC = G.project([0, -0.95, 0], v);
+    var ringC = G.project([0, G.RING.y, 0], v);
     ctx.save();
     ctx.translate(ringC.x, ringC.y);
-    ctx.scale(1, 0.30 + state.pitch * 0.18);
-    ctx.beginPath(); ctx.arc(0, 0, ringC.scale * 1.62, 0, Math.PI * 2);
+    ctx.scale(1, G.ringSquash(state.pitch));
+    ctx.beginPath(); ctx.arc(0, 0, ringC.scale * G.RING.radius, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(201,164,92,0.85)"; ctx.lineWidth = 3;
     ctx.setLineDash([14, 10]); ctx.lineDashOffset = -state.t * 26; ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, 0, ringC.scale * 1.38, 0, Math.PI * 2);
+    ctx.beginPath(); ctx.arc(0, 0, ringC.scale * G.RING.innerRadius, 0, Math.PI * 2);
     ctx.strokeStyle = "rgba(201,164,92,0.35)"; ctx.lineWidth = 1.5;
     ctx.setLineDash([]); ctx.stroke();
     ctx.restore();
 
+    var bob = Math.sin(state.t * 1.4) * G.BOB_AMP;
     // cups sorted by depth around the teapot
-    var cups = [0.4, 2.5, 4.6].map(function (a) {
-      var ang = a + state.yaw * 0; // cups fixed in world, view rotates
-      return { ang: ang, depth: G.project([Math.cos(ang) * 1.55, -0.72, Math.sin(ang) * 1.55], v).depth };
+    var cups = G.CUP.angles.map(function (ang) {
+      return { ang: ang, depth: G.project([Math.cos(ang) * G.CUP.radius, G.CUP.y, Math.sin(ang) * G.CUP.radius], v).depth };
     }).sort(function (a, b) { return a.depth - b.depth; });
     var back = cups.filter(function (c) { return c.depth < 0; });
     var front = cups.filter(function (c) { return c.depth >= 0; });
     back.forEach(function (c) { drawCup(v, c.ang, glaze); });
-    drawTeapot(v, glaze);
+    drawTeapot(v, glaze, bob);
     front.forEach(function (c) { drawCup(v, c.ang, glaze); });
 
-    // hotspots
-    state.hotspotPts = G.HOTSPOTS.map(function (h) { return G.hotspotScreen(h, v, state.explode); });
+    // hotspots: same bob as the drawn parts; overlapping dots are
+    // decluttered apart with leader lines back to their true anchors.
+    var rawPts = G.HOTSPOTS.map(function (h) { return G.hotspotScreen(h, v, state.explode, bob); });
+    state.hotspotPts = G.declutterHotspots(rawPts, r.width, r.height, 30);
+    state.hotspotPts.forEach(function (p) {
+      if (Math.hypot(p.x - p.ox, p.y - p.oy) > 2) {
+        ctx.beginPath(); ctx.moveTo(p.ox, p.oy); ctx.lineTo(p.x, p.y);
+        ctx.strokeStyle = "rgba(240,212,138,0.65)"; ctx.lineWidth = 1; ctx.stroke();
+        ctx.beginPath(); ctx.arc(p.ox, p.oy, 2, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(240,212,138,0.8)"; ctx.fill();
+      }
+    });
     state.hotspotPts.forEach(function (p, idx) {
       var pulse = 5 + Math.sin(state.t * 3 + idx) * 1.6;
       ctx.beginPath(); ctx.arc(p.x, p.y, pulse + 5, 0, Math.PI * 2);
@@ -201,6 +226,7 @@
       ctx.fillStyle = "#f0d48a"; ctx.fill();
       ctx.strokeStyle = "#6e5620"; ctx.lineWidth = 1; ctx.stroke();
     });
+    drawLabels(r.width, r.height);
   }
 
   function frame(ts) {
@@ -220,27 +246,32 @@
     return { x: t.clientX - r.left, y: t.clientY - r.top };
   }
   canvas.addEventListener("pointerdown", function (ev) {
-    state.dragging = true; state.moved = 0;
-    var p = pos(ev); state.lastX = p.x; state.lastY = p.y;
-    canvas.setPointerCapture(ev.pointerId);
+    var p = pos(ev);
+    if (!tracker.down(ev.pointerId, p.x, p.y)) return; // second finger ignored
+    state.dragging = true;
+    try { canvas.setPointerCapture(ev.pointerId); } catch (err) { /* noop */ }
   });
   canvas.addEventListener("pointermove", function (ev) {
-    if (!state.dragging) return;
     var p = pos(ev);
-    var dx = p.x - state.lastX, dy = p.y - state.lastY;
-    state.moved += Math.abs(dx) + Math.abs(dy);
-    state.yaw += dx * 0.01;
-    state.pitch = G.clampPitch(state.pitch + dy * 0.006);
-    state.lastX = p.x; state.lastY = p.y;
+    var mv = tracker.move(ev.pointerId, p.x, p.y);
+    if (!mv) return;
+    state.yaw += mv.dx * 0.01;
+    state.pitch = G.clampPitch(state.pitch + mv.dy * 0.006);
   });
-  canvas.addEventListener("pointerup", function (ev) {
-    state.dragging = false;
-    if (state.moved < 6 && state.hotspotPts) {
+  function endPointer(ev, cancelled) {
+    var res = cancelled ? (tracker.cancel(ev.pointerId) ? { click: false } : null)
+                        : tracker.up(ev.pointerId);
+    if (!res) return;
+    state.dragging = tracker.active();
+    if (res.click && state.hotspotPts) {
       var p = pos(ev);
       var hit = G.pickHotspot(state.hotspotPts, p.x, p.y, 26);
       if (hit) selectHotspot(hit.index);
     }
-  });
+  }
+  canvas.addEventListener("pointerup", function (ev) { endPointer(ev, false); });
+  canvas.addEventListener("pointercancel", function (ev) { endPointer(ev, true); });
+  canvas.addEventListener("lostpointercapture", function (ev) { endPointer(ev, true); });
   canvas.addEventListener("wheel", function (ev) {
     ev.preventDefault();
     state.zoom = G.clampZoom(state.zoom * (ev.deltaY < 0 ? 1.08 : 0.93));

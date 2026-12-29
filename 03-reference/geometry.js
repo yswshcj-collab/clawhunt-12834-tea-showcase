@@ -18,10 +18,19 @@
     { id: "lid", name: "壶盖", explodeDir: 1.25, baseY: 0.92 }
   ];
 
+  // Scene constants shared by the renderer and the bounds computation, so
+  // fitView() measures exactly what app.js draws.
+  var RING = { y: -0.95, radius: 1.62, innerRadius: 1.38 };
+  var CUP = { radius: 1.55, y: -0.72, angles: [0.4, 2.5, 4.6], size: 0.16 };
+  var BOB_AMP = 0.035; // teapot hover amplitude, world units
+
   var HOTSPOTS = [
     { id: "lid-knob", layer: "lid", label: "壶盖钮", point: [0, 1.28, 0],
       text: "壶盖钮：手工捏塑的星点钮，隔热且便于单手提起，盖沿与壶口研磨贴合。" },
-    { id: "filter", layer: "filter", label: "茶滤网", point: [0.42, 0.72, 0.18],
+    // On the filter ellipse plane (centre y=0.62, rx=0.50) and near its
+    // centre, so the dot sits on the drawn filter and clicking the filter
+    // centre hits it at every yaw/pitch.
+    { id: "filter", layer: "filter", label: "茶滤网", point: [0.15, 0.62, 0.05],
       text: "茶滤网：316 不锈钢细密滤网，可整层取出清洗，茶汤流速均匀不堵叶。" },
     { id: "spout", layer: "body", label: "壶嘴", point: [1.05, 0.42, 0],
       text: "壶嘴：内壁收分导流，出水成柱、断水利落，嘴尖做了防滴釉处理。" },
@@ -55,6 +64,20 @@
     };
   }
 
+  // Pre-pitch depth (toward viewer > 0). Decides whether the spout/handle
+  // is drawn behind or in front of the body silhouette.
+  function sideDepth(point, yaw) {
+    return -point[0] * Math.sin(yaw) + point[2] * Math.cos(yaw);
+  }
+
+  // Spout/handle opacity: fully visible face-on, smoothly fading to 0 at
+  // the exact side profile (yaw 90/270deg) where the projected shape
+  // degenerates into a line/blob over the body.
+  function sideAlpha(yaw) {
+    var t = clamp((Math.abs(Math.cos(yaw)) - 0.04) / 0.40, 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
   // World Y offset of a layer at a given explode progress (0..1).
   function layerOffset(layerId, explode) {
     for (var i = 0; i < LAYERS.length; i++) {
@@ -72,18 +95,40 @@
     };
   }
 
-  function hotspotWorld(h, explode) {
-    return [h.point[0], h.point[1] + layerOffset(h.layer, explode), h.point[2]];
+  // Every drawn teapot part hovers with the same bob, so hotspots add it
+  // too; otherwise dots drift off their parts at bob extremes.
+  function hotspotWorld(h, explode, bob) {
+    return [h.point[0], h.point[1] + layerOffset(h.layer, explode) + (bob || 0), h.point[2]];
   }
 
-  function hotspotScreen(h, view, explode) {
-    return project(hotspotWorld(h, explode), view);
+  function hotspotScreen(h, view, explode, bob) {
+    return project(hotspotWorld(h, explode, bob), view);
+  }
+
+  // Centre of the drawn part each hotspot belongs to (world coords), for
+  // hotspot-to-part distance checks.
+  function partCentreWorld(h, explode, bob) {
+    var b = bob || 0;
+    if (h.id === "lid-knob") return [0, 0.92 + layerOffset("lid", explode) + b + 0.34, 0];
+    if (h.id === "filter") return [0, 0.62 + layerOffset("filter", explode) + b, 0];
+    if (h.id === "spout") {
+      var s = spoutShape(b), pts = [s.baseTop, s.ctrlTop, s.tip, s.ctrlBottom, s.baseBottom];
+      var c = [0, 0, 0];
+      pts.forEach(function (p) { c[0] += p[0] / 5; c[1] += p[1] / 5; c[2] += p[2] / 5; });
+      return c;
+    }
+    if (h.id === "handle") {
+      var hp = handleShape(b), hc = [0, 0, 0];
+      hp.forEach(function (p) { hc[0] += p[0] / hp.length; hc[1] += p[1] / hp.length; hc[2] += p[2] / hp.length; });
+      return hc;
+    }
+    return [0, b, 0]; // glaze: body centre
   }
 
   // Spout outline in world coordinates (same source the renderer draws and
   // the tests check). Projecting these points makes the drawn spout follow
   // yaw exactly like the spout hotspot at [1.05, 0.42, 0]: at yaw=180deg
-  // both land on the left of the body centre.
+  // the spout and its hotspot are on the left, handle+hotspot on the right.
   function spoutShape(bob) {
     var b = bob || 0;
     return {
@@ -100,40 +145,187 @@
     return [-0.92, 0.42 + (bob || 0), 0];
   }
 
-  // View that keeps the whole scene inside a width x height canvas at
-  // zoom <= 1: as explode grows, the scene scales down just enough and
-  // shifts down so the raised lid, its hotspot, the ring and the cups all
-  // stay in frame. Zooming past 1 is a deliberate user action and may
-  // overflow, so the fit guarantee is computed at min(zoom, 1).
-  function fitView(width, height, opts) {
-    var pitch = opts.pitch, explode = clampExplode(opts.explode || 0);
-    var fitZoom = Math.min(opts.zoom || 1, 1);
-    var baseScale = Math.min(width, height) * 0.30;
-    var margin = 16;
-    // Highest scene point: lid-knob hotspot + bob + hotspot pulse radius.
-    var yTop = 1.28 + layerOffset("lid", explode) + 0.26;
-    // Lowest scene point: star ring / shadow plane.
-    var yBottom = -1.30;
-    function dyFromCentre(worldY) {
-      var y2 = worldY * Math.cos(pitch);
-      var z2 = worldY * Math.sin(pitch);
-      return y2 * baseScale * fitZoom * (1 + z2 * 0.08);
+  // Handle as a sampled world-space quadratic bezier. Projecting every
+  // sample makes the arc continuous through yaw=90deg: its horizontal
+  // width foreshortens to near zero instead of flipping sides.
+  function handleShape(bob) {
+    var b = bob || 0;
+    var p0 = [-0.74, 0.66 + b, 0], c = [-1.34, 0.46 + b, 0], p1 = [-0.76, 0.02 + b, 0];
+    var pts = [];
+    for (var i = 0; i <= 16; i++) {
+      var t = i / 16, u = 1 - t;
+      pts.push([
+        u * u * p0[0] + 2 * u * t * c[0] + t * t * p1[0],
+        u * u * p0[1] + 2 * u * t * c[1] + t * t * p1[1],
+        0
+      ]);
     }
-    var dyTop = dyFromCentre(yTop);
-    var dyBottom = -dyFromCentre(yBottom);
-    // Widest scene extent: star ring radius 1.62 / cups at 1.55 + cup body.
-    var dxExtent = 1.78 * baseScale * fitZoom * 1.05;
-    var fit = Math.min(
-      1,
-      (height - margin * 2) / (dyTop + dyBottom),
-      (width - margin * 2) / (dxExtent * 2)
-    );
-    var cyLo = margin + fit * dyTop;
-    var cyHi = height - margin - fit * dyBottom;
-    var cy = clamp(height * 0.52, cyLo, Math.max(cyLo, cyHi));
+    return pts;
+  }
+
+  // Ring ellipse vertical squash factor used by the renderer.
+  function ringSquash(pitch) { return 0.30 + pitch * 0.18; }
+
+  // Pixel bounds (relative to view centre, zoom=1, scale=baseScale) of
+  // everything the renderer draws: lid/filter/body silhouettes + shadow,
+  // spout, handle, hotspot pulses, layer labels, the star-ring ellipse
+  // and the cups at their worst yaw. Yaw-independent (worst case over a
+  // full turn) so the fit never pumps while rotating.
+  function sceneBounds(pitch, explode, baseScale) {
+    var e = clampExplode(explode);
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    function add(x, y, left, right, top, bottom) {
+      if (x - left < minX) minX = x - left;
+      if (x + right > maxX) maxX = x + right;
+      if (y - top < minY) minY = y - top;
+      if (y + bottom > maxY) maxY = y + bottom;
+    }
+    function addPoint(p, left, right, top, bottom) { add(p.x, p.y, left, right, top, bottom); }
+
+    for (var yi = 0; yi < 72; yi++) {
+      var yaw = yi * Math.PI / 36;
+      var v = { yaw: yaw, pitch: pitch, zoom: 1, scale: baseScale, cx: 0, cy: 0 };
+      var i, p;
+      for (i = 0; i < HOTSPOTS.length; i++) {
+        addPoint(hotspotScreen(HOTSPOTS[i], v, e, 0), 12, 12, 12, 12);
+      }
+      var sp = spoutShape(0);
+      [sp.baseTop, sp.ctrlTop, sp.tip, sp.ctrlBottom, sp.baseBottom].forEach(function (pt) {
+        p = project(pt, v); addPoint(p, 4, 4, 4, 4);
+      });
+      handleShape(0).forEach(function (pt) {
+        p = project(pt, v); addPoint(p, 7, 7, 7, 7);
+      });
+      // Glaze hotspot already covers the body surface point; body and
+      // layer silhouettes are axis-centred, added once below.
+    }
+    var va = { yaw: 0, pitch: pitch, zoom: 1, scale: baseScale, cx: 0, cy: 0 };
+    var body = project([0, 0, 0], va);
+    addPoint(body, 1.04 * baseScale, 1.04 * baseScale, 0.80 * baseScale, 1.20 * baseScale);
+    var filter = project([0, 0.62 + layerOffset("filter", e), 0], va);
+    addPoint(filter, 0.52 * baseScale, 0.52 * baseScale, 0.16 * baseScale, 0.16 * baseScale);
+    var lid = project([0, 0.92 + layerOffset("lid", e), 0], va);
+    addPoint(lid, 0.56 * baseScale, 0.56 * baseScale, 0.47 * baseScale, 0.16 * baseScale);
+    // Star ring: actual drawn ellipse (centre projection + squash).
+    var ringC = project([0, RING.y, 0], va);
+    var ringRx = ringC.scale * RING.radius;
+    addPoint(ringC, ringRx + 3, ringRx + 3, ringRx * ringSquash(pitch) + 3, ringRx * ringSquash(pitch) + 3);
+    // Cups: full circle sweep (worst yaw), with cup silhouette extents.
+    for (var ci = 0; ci < 72; ci++) {
+      var a = ci * Math.PI / 36;
+      var cp = project([Math.cos(a) * CUP.radius, CUP.y, Math.sin(a) * CUP.radius], va);
+      addPoint(cp, 0.18 * cp.scale, 0.18 * cp.scale, 0.15 * cp.scale, 0.16 * cp.scale);
+    }
+    // Layer labels (drawn when exploded): anchor + text box estimate.
+    if (e > 0.02) {
+      add(filter.x + 0.62 * baseScale, filter.y, 2, 48, 13, 9);
+      add(lid.x + 0.66 * baseScale, lid.y - 0.10 * baseScale, 2, 48, 13, 9);
+      add(body.x + 1.05 * baseScale, body.y + 0.35 * baseScale, 2, 48, 13, 9);
+    }
+    // Hover bob shifts teapot parts up/down; pad vertically for it.
+    var bobPad = BOB_AMP * baseScale + 2;
+    return { minX: minX, maxX: maxX, minY: minY - bobPad, maxY: maxY + bobPad };
+  }
+
+  // View that keeps the whole scene inside a width x height canvas at
+  // zoom <= 1. The base fit is always computed at zoom=1 from the actual
+  // scene bounds; the user's zoom is then applied independently by
+  // project(), so zooming out visibly shrinks the scene even when fully
+  // exploded. Zooming past 1 is deliberate and may overflow.
+  function fitView(width, height, opts) {
+    var w = Math.max(1, width || 1), h = Math.max(1, height || 1);
+    var pitch = opts.pitch, explode = clampExplode(opts.explode || 0);
+    var baseScale = Math.min(w, h) * 0.30;
+    var b = sceneBounds(pitch, explode, baseScale);
+    var margin = Math.min(10, w * 0.05, h * 0.05);
+    var availW = Math.max(4, w - margin * 2);
+    var availH = Math.max(4, h - margin * 2);
+    var fit = Math.min(1, availW / (b.maxX - b.minX), availH / (b.maxY - b.minY));
+    fit = Math.max(fit, 0.02); // tiny-canvas guard: never zero/negative
     return {
       yaw: opts.yaw, pitch: pitch, zoom: opts.zoom || 1,
-      scale: baseScale * fit, cx: width / 2, cy: cy, fit: fit
+      scale: baseScale * fit,
+      cx: w / 2 - fit * (b.minX + b.maxX) / 2,
+      cy: h / 2 - fit * (b.minY + b.maxY) / 2,
+      fit: fit
+    };
+  }
+
+  // Push hotspot display points apart to at least minDist px (leader
+  // lines are drawn from the true anchor ox/oy to the display point),
+  // clamped inside the canvas. Deterministic relaxation.
+  function declutterHotspots(points, width, height, minDist) {
+    var pts = points.map(function (p) {
+      return { x: p.x, y: p.y, ox: p.x, oy: p.y, depth: p.depth, scale: p.scale };
+    });
+    var lo = 14;
+    function clampPt(p) {
+      p.x = width > lo * 2 ? clamp(p.x, lo, width - lo) : width / 2;
+      p.y = height > lo * 2 ? clamp(p.y, lo, height - lo) : height / 2;
+    }
+    pts.forEach(clampPt);
+    for (var iter = 0; iter < 120; iter++) {
+      var moved = false;
+      for (var i = 0; i < pts.length; i++) {
+        for (var j = i + 1; j < pts.length; j++) {
+          var dx = pts[j].x - pts[i].x, dy = pts[j].y - pts[i].y;
+          var d = Math.hypot(dx, dy);
+          if (d < minDist) {
+            var push = (minDist - d) / 2 + 0.1;
+            var ux, uy;
+            if (d < 0.001) { // coincident: separate along a fixed diagonal
+              var ang = (i * 2.4 + j * 1.1);
+              ux = Math.cos(ang); uy = Math.sin(ang);
+            } else { ux = dx / d; uy = dy / d; }
+            pts[i].x -= ux * push; pts[i].y -= uy * push;
+            pts[j].x += ux * push; pts[j].y += uy * push;
+            clampPt(pts[i]); clampPt(pts[j]);
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    return pts;
+  }
+
+  // Clamp a label's text baseline so its box stays inside the canvas.
+  function clampLabel(x, y, textWidth, width, height) {
+    var maxX = Math.max(4, width - textWidth - 4);
+    return {
+      x: clamp(x, 4, maxX),
+      y: clamp(y, Math.min(16, Math.max(10, height - 4)), Math.max(16, height - 6))
+    };
+  }
+
+  // Single-pointer drag tracker: a second finger can never hijack or
+  // rotate the scene; cancel / lost capture ends the drag with no click.
+  function createPointerTracker() {
+    var activeId = null, lastX = 0, lastY = 0, moved = 0;
+    return {
+      down: function (id, x, y) {
+        if (activeId !== null) return false;
+        activeId = id; lastX = x; lastY = y; moved = 0;
+        return true;
+      },
+      move: function (id, x, y) {
+        if (id !== activeId) return null;
+        var dx = x - lastX, dy = y - lastY;
+        moved += Math.abs(dx) + Math.abs(dy);
+        lastX = x; lastY = y;
+        return { dx: dx, dy: dy, moved: moved };
+      },
+      up: function (id) {
+        if (id !== activeId) return null;
+        activeId = null;
+        return { click: moved < 6, moved: moved };
+      },
+      cancel: function (id) {
+        if (id !== activeId) return false;
+        activeId = null; moved = 0;
+        return true;
+      },
+      active: function () { return activeId !== null; }
     };
   }
 
@@ -165,10 +357,16 @@
 
   var api = {
     GLAZES: GLAZES, LAYERS: LAYERS, HOTSPOTS: HOTSPOTS,
+    RING: RING, CUP: CUP, BOB_AMP: BOB_AMP,
     clamp: clamp, clampPitch: clampPitch, clampZoom: clampZoom, clampExplode: clampExplode,
-    project: project, layerOffset: layerOffset, layerGap: layerGap,
+    project: project, sideDepth: sideDepth, sideAlpha: sideAlpha,
+    layerOffset: layerOffset, layerGap: layerGap,
     hotspotWorld: hotspotWorld, hotspotScreen: hotspotScreen,
-    spoutShape: spoutShape, handleAnchor: handleAnchor, fitView: fitView,
+    partCentreWorld: partCentreWorld,
+    spoutShape: spoutShape, handleAnchor: handleAnchor, handleShape: handleShape,
+    ringSquash: ringSquash, sceneBounds: sceneBounds, fitView: fitView,
+    declutterHotspots: declutterHotspots, clampLabel: clampLabel,
+    createPointerTracker: createPointerTracker,
     pickHotspot: pickHotspot, lightFactor: lightFactor, shade: shade
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
